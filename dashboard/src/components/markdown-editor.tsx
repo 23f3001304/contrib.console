@@ -70,16 +70,22 @@ export function MarkdownEditor({
   }
 
   const tools = [
-    { icon: Heading, label: "Heading", run: () => linePrefix("### ") },
-    { icon: Bold, label: "Bold", run: () => surround("**") },
-    { icon: Italic, label: "Italic", run: () => surround("_") },
-    { icon: Quote, label: "Quote", run: () => linePrefix("> ") },
-    { icon: Code, label: "Code", run: () => surround("`") },
-    { icon: Link2, label: "Link", run: insertLink },
-    { icon: List, label: "Bulleted list", run: () => linePrefix("- ") },
-    { icon: ListOrdered, label: "Numbered list", run: () => linePrefix("1. ") },
-    { icon: ListChecks, label: "Task list", run: () => linePrefix("- [ ] ") },
+    { icon: Heading, label: "Heading", prefix: "### " },
+    { icon: Bold, label: "Bold", wrap: "**" },
+    { icon: Italic, label: "Italic", wrap: "_" },
+    { icon: Quote, label: "Quote", prefix: "> " },
+    { icon: Code, label: "Code", wrap: "`" },
+    { icon: Link2, label: "Link" },
+    { icon: List, label: "Bulleted list", prefix: "- " },
+    { icon: ListOrdered, label: "Numbered list", prefix: "1. " },
+    { icon: ListChecks, label: "Task list", prefix: "- [ ] " },
   ]
+
+  function runTool(tool: { prefix?: string; wrap?: string }) {
+    if (tool.prefix) linePrefix(tool.prefix)
+    else if (tool.wrap) surround(tool.wrap)
+    else insertLink()
+  }
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey)) return
@@ -97,7 +103,7 @@ export function MarkdownEditor({
 
   return (
     <div className="overflow-hidden rounded-md border bg-background">
-      <div className="flex items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1.5">
         <div className="flex gap-1">
           {(["write", "preview"] as const).map((t) => (
             <button
@@ -116,7 +122,7 @@ export function MarkdownEditor({
           ))}
         </div>
         {tab === "write" && (
-          <div className="flex items-center gap-0.5">
+          <div className="flex flex-wrap items-center gap-0.5">
             {tools.map((tool) => {
               const Icon = tool.icon
               return (
@@ -124,7 +130,7 @@ export function MarkdownEditor({
                   key={tool.label}
                   type="button"
                   title={tool.label}
-                  onClick={tool.run}
+                  onClick={() => runTool(tool)}
                   className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
                   <Icon className="size-3.5" />

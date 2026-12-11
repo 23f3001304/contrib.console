@@ -15,43 +15,51 @@ export function SuggestionCard({
   onApprove: () => void
   onOpen: () => void
 }) {
+  const fullName = `${suggestion.owner}/${suggestion.name}`
+  const description = stripShortcodes(suggestion.description) || "No description."
   return (
-    <div className="flex flex-col rounded-lg border bg-card p-4 transition-all hover:-translate-y-0.5 hover:border-foreground/20 hover:bg-muted/30">
-      <button onClick={onOpen} className="min-w-0 text-left">
-        <span className="block truncate font-mono text-sm font-medium">
-          {suggestion.owner}/{suggestion.name}
+    <div className="group flex flex-col rounded-md border bg-card px-3 py-2.5 transition-colors hover:border-foreground/20">
+      <button onClick={onOpen} className="min-w-0 flex-1 text-left" title={`${fullName}\n${description}`}>
+        <span className="block truncate text-sm font-semibold text-foreground group-hover:text-brand">
+          {fullName}
         </span>
-        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-          {suggestion.description || "No description."}
+        <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+          {description}
         </p>
       </button>
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <div className="tnum flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-          <span className="flex items-center gap-1 text-foreground">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="tnum flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1 font-mono">
             <Star className="size-3" />
             {formatStars(suggestion.stars)}
           </span>
-          {suggestion.language && <span>{suggestion.language}</span>}
+          {suggestion.language && <span className="truncate">{suggestion.language}</span>}
         </div>
         <Button
           size="sm"
-          variant={approved ? "secondary" : "default"}
+          className="shrink-0"
+          variant={approved ? "ghost" : "outline"}
           disabled={approved || pending}
           onClick={onApprove}
         >
           {approved ? (
             <>
-              <Check className="size-4" /> Approved
+              <Check /> Approved
             </>
           ) : (
             <>
-              <Plus className="size-4" /> Approve
+              <Plus /> Approve
             </>
           )}
         </Button>
       </div>
     </div>
   )
+}
+
+// GitHub descriptions often carry emoji shortcodes like :rocket:.
+function stripShortcodes(text?: string | null): string {
+  return (text ?? "").replace(/:[a-z0-9_+-]+:/gi, "").replace(/\s{2,}/g, " ").trim()
 }
 
 function formatStars(n: number): string {

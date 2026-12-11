@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { EmptyNote } from "@/components/empty-note"
+import { PageHeader } from "@/components/page-header"
 import { IssuesPicker } from "@/components/issues-picker"
 import { useRepos } from "@/lib/bus/hooks"
 
@@ -19,27 +20,19 @@ export function IssuesRoute() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <p className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
-          pick issue
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-          Pick an issue
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Choose an approved repo, filter its issues, and queue the ones to work
-          on.
-        </p>
-      </div>
+      <PageHeader
+        title="Pick issue"
+        description="Choose an approved repo, filter its issues, and queue the ones to work on."
+      />
 
       {approved.length === 0 ? (
         <EmptyNote>Approve a repo on Discover first.</EmptyNote>
       ) : (
         <>
           <div className="flex items-center gap-2">
-            <Label className="font-mono text-xs text-muted-foreground">repo</Label>
+            <Label className="text-[13px] font-medium">Repository</Label>
             <Select value={selected} onValueChange={setSelected}>
-              <SelectTrigger className="w-72 font-mono text-sm">
+              <SelectTrigger className="w-72 font-mono">
                 <SelectValue placeholder="Select an approved repo" />
               </SelectTrigger>
               <SelectContent>
@@ -55,7 +48,11 @@ export function IssuesRoute() {
               </SelectContent>
             </Select>
           </div>
-          {owner && name && <IssuesPicker owner={owner} name={name} />}
+          {owner && name ? (
+            <IssuesPicker owner={owner} name={name} />
+          ) : (
+            <EmptyNote>Select a repo to load its open issues.</EmptyNote>
+          )}
         </>
       )}
     </div>

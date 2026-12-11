@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react"
+import { useState, type KeyboardEvent } from "react"
 import { X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
@@ -58,10 +58,6 @@ export function LanguageField({
       ).slice(0, 6)
     : []
 
-  useEffect(() => {
-    setActive(0)
-  }, [query])
-
   function add(lang: string) {
     const next = lang.trim().toLowerCase()
     if (next && !value.includes(next)) onChange([...value, next])
@@ -92,7 +88,7 @@ export function LanguageField({
 
   return (
     <div className="space-y-1.5">
-      <Label className="font-mono text-xs text-muted-foreground">languages</Label>
+      <Label className="text-[13px] font-medium">Languages</Label>
       <div className="flex flex-wrap items-center gap-2">
         {value.map((lang) => (
           <Badge
@@ -112,6 +108,7 @@ export function LanguageField({
             className="h-8 w-44 font-mono text-sm"
             onChange={(e) => {
               setDraft(e.target.value)
+              setActive(0)
               setOpen(true)
             }}
             onFocus={() => setOpen(true)}

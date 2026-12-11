@@ -17,4 +17,9 @@ export const DEFAULT_SCHEDULE: WorkerSchedule = {
   bypassPermissions: true,
   agentCommand: "agy",
   parallelism: false,
+  planApproval: true,
+  maxMinutes: 30,
+  interruptKey: "esc",
+  autoLaunch: true,
+  maxParallel: 3,
 }

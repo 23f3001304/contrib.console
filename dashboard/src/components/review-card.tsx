@@ -70,8 +70,8 @@ export function ReviewCard({ review }: { review: CommitReview }) {
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border bg-card">
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
+    <div className="overflow-hidden rounded-md border bg-card">
+      <div className="flex flex-wrap items-center gap-2 border-b bg-sunken/60 px-3 py-2">
         <button
           onClick={() => setOpen((v) => !v)}
           className="-ml-1 flex items-center gap-1.5"
@@ -82,26 +82,26 @@ export function ReviewCard({ review }: { review: CommitReview }) {
               open && "rotate-90",
             )}
           />
-          <span className="font-mono text-sm font-medium">
+          <span className="text-sm font-semibold">
             {review.issueRef}
           </span>
         </button>
         {review.isFinal && (
-          <Badge variant="outline" className="font-mono text-[10px]">
+          <Badge variant="outline" className="h-[18px] px-1.5 text-2xs">
             final
           </Badge>
         )}
-        <span className="font-mono text-[11px] text-muted-foreground">
+        <span className="tnum font-mono text-xs text-muted-foreground">
           {review.branch} · {review.sha ? review.sha.slice(0, 7) : ""} ·{" "}
-          {files.length} files · {review.linesChanged} lines
+          {files.length} {files.length === 1 ? "file" : "files"} · {review.linesChanged} {review.linesChanged === 1 ? "line" : "lines"}
         </span>
         <span
           className={cn(
-            "ml-auto rounded-full border px-2 py-0.5 font-mono text-[10px]",
+            "ml-auto inline-flex h-5 items-center gap-1.5 rounded-full border bg-background px-2 text-2xs",
             review.status === "approved"
-              ? "text-emerald-400"
+              ? "text-success"
               : review.status === "changes-requested"
-                ? "text-amber-400"
+                ? "text-warning"
                 : "text-muted-foreground",
           )}
         >
@@ -112,50 +112,50 @@ export function ReviewCard({ review }: { review: CommitReview }) {
       {!open && (
         <button
           onClick={() => setOpen(true)}
-          className="line-clamp-1 block w-full px-4 py-2 text-left text-xs text-muted-foreground hover:bg-muted/30"
+          className="line-clamp-1 block w-full px-3 py-2 text-left text-xs text-muted-foreground hover:bg-accent/40"
         >
           {review.explanation}
         </button>
       )}
 
       {open && (
-        <div className="space-y-3 px-4 py-3">
-          <p className="text-sm text-muted-foreground">{review.explanation}</p>
+        <div className="space-y-3 p-3">
+          <p className="max-w-[80ch] text-sm text-foreground/90">{review.explanation}</p>
 
           {files.length > 0 && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <p className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-                  files changed ({files.length})
+                <p className="text-xs font-medium text-muted-foreground">
+                  Files changed <span className="tnum font-mono">{files.length}</span>
                 </p>
                 {repoPath && (
                   <a
                     href={`vscode://file/${repoPath}`}
-                    className="flex items-center gap-1 font-mono text-[11px] text-brand hover:underline"
+                    className="flex items-center gap-1 text-xs text-brand hover:underline"
                   >
-                    <ExternalLink className="size-3" /> open repo in vs code
+                    <ExternalLink className="size-3" /> Open repo in VS Code
                   </a>
                 )}
               </div>
               <div className="divide-y rounded-md border">
                 {files.map((file) => (
-                  <div key={file.path} className="space-y-1 p-2.5">
+                  <div key={file.path} className="space-y-0.5 px-3 py-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="min-w-0 break-all font-mono text-xs">
                         {file.path}
                       </span>
-                      <span className="font-mono text-[11px]">
-                        <span className="text-emerald-400">
+                      <span className="tnum font-mono text-xs">
+                        <span className="text-success">
                           +{file.additions}
                         </span>{" "}
-                        <span className="text-red-400">-{file.deletions}</span>
+                        <span className="text-danger">-{file.deletions}</span>
                       </span>
                       {repoPath && (
                         <a
                           href={`vscode://file/${repoPath}/${file.path}`}
-                          className="ml-auto flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                          className="ml-auto flex items-center gap-1 text-xs text-muted-foreground hover:text-brand"
                         >
-                          <ExternalLink className="size-3" /> open
+                          <ExternalLink className="size-3" /> Open
                         </a>
                       )}
                     </div>
@@ -173,9 +173,9 @@ export function ReviewCard({ review }: { review: CommitReview }) {
           <Diff diff={review.diff} />
 
           {review.feedback && review.status === "changes-requested" && (
-            <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3">
-              <p className="font-mono text-[11px] uppercase tracking-wider text-amber-400">
-                changes you requested
+            <div className="rounded-md border border-warning/40 bg-warning/[0.06] p-3">
+              <p className="text-xs font-medium text-warning">
+                Changes you requested
               </p>
               <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">
                 {review.feedback}
@@ -189,7 +189,7 @@ export function ReviewCard({ review }: { review: CommitReview }) {
                 value={comments}
                 onChange={(e) => setComments(e.target.value)}
                 placeholder="Optional note (required to request changes)"
-                className="min-h-16 font-mono text-xs"
+                className="min-h-16 text-sm"
               />
               <div className="flex justify-end gap-2">
                 <Button
@@ -197,13 +197,13 @@ export function ReviewCard({ review }: { review: CommitReview }) {
                   disabled={respond.isPending}
                   onClick={() => submit("changes")}
                 >
-                  <XCircle className="size-4" /> Request changes
+                  <XCircle /> Request changes
                 </Button>
                 <Button
                   disabled={respond.isPending}
                   onClick={() => submit("approve")}
                 >
-                  <Check className="size-4" /> Approve
+                  <Check /> Approve
                 </Button>
               </div>
             </div>
@@ -217,20 +217,20 @@ export function ReviewCard({ review }: { review: CommitReview }) {
 function Diff({ diff }: { diff: string }) {
   if (!diff) return null
   return (
-    <pre className="max-h-80 overflow-auto rounded-md border bg-muted/20 p-3 font-mono text-[11px] leading-relaxed">
+    <pre className="grid max-h-80 grid-cols-[minmax(100%,max-content)] overflow-auto rounded-md border bg-sunken py-2 font-mono text-xs leading-5">
       {diff.split("\n").map((line, index) => {
-        let cls = "text-muted-foreground"
-        if (line.startsWith("+") && !line.startsWith("+++")) cls = "text-emerald-400"
+        let cls = "px-3 text-foreground/80"
+        if (line.startsWith("+") && !line.startsWith("+++")) cls = "px-3 bg-success/10 text-diff-add"
         else if (line.startsWith("-") && !line.startsWith("---"))
-          cls = "text-red-400"
-        else if (line.startsWith("@@")) cls = "text-brand"
+          cls = "px-3 bg-danger/10 text-diff-del"
+        else if (line.startsWith("@@")) cls = "px-3 text-brand"
         else if (
           line.startsWith("diff ") ||
           line.startsWith("index ") ||
           line.startsWith("+++") ||
           line.startsWith("---")
         )
-          cls = "text-muted-foreground/60"
+          cls = "px-3 text-muted-foreground"
         return (
           <div key={index} className={cls}>
             {line || " "}

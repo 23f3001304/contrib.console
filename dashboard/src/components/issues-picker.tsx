@@ -72,11 +72,13 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
     <div className="space-y-4">
       <div className="space-y-4 rounded-lg border bg-card p-4">
         <div className="space-y-1.5">
-          <Label className="font-mono text-xs text-muted-foreground">
-            labels{" "}
-            {labelsQuery.isLoading
-              ? "(loading...)"
-              : `(${repoLabels.length} in repo, none means all)`}
+          <Label className="text-[13px] font-medium">
+            Labels{" "}
+            <span className="font-normal text-muted-foreground">
+              {labelsQuery.isLoading
+                ? "(loading...)"
+                : `(${repoLabels.length} in repo, none means all)`}
+            </span>
           </Label>
           {repoLabels.length > 0 && (
             <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
@@ -89,10 +91,10 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
                     onClick={() => toggleLabel(label.name)}
                     title={label.description}
                     className={cn(
-                      "flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition-colors",
+                      "flex h-6 items-center gap-1.5 rounded-full border px-2 text-xs transition-colors",
                       active
-                        ? "border-transparent bg-foreground text-background"
-                        : "text-muted-foreground hover:bg-muted",
+                        ? "border-brand bg-brand/10 text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
                     )}
                   >
                     <span
@@ -131,7 +133,7 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
               setDraft((filters) => ({ ...filters, sort: value as IssueSort }))
             }
           >
-            <SelectTrigger className="h-8 w-40">
+            <SelectTrigger className="w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -158,15 +160,15 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
       )}
 
       {issueList.length > 0 && (
-        <div className="space-y-px overflow-hidden rounded-lg border">
+        <div className="stagger divide-y overflow-hidden rounded-md border">
           {issueList.map((issue) => {
             const queued = queuedNumbers.has(issue.number)
             return (
               <div
                 key={issue.number}
-                className="flex items-start gap-4 bg-card p-4 transition-colors hover:bg-muted/40"
+                className="flex items-start gap-3 bg-card px-3 py-2.5 transition-colors hover:bg-accent/40"
               >
-                <span className="tnum mt-0.5 shrink-0 font-mono text-xs text-muted-foreground">
+                <span className="tnum w-12 shrink-0 pt-px font-mono text-xs text-muted-foreground">
                   #{issue.number}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -174,13 +176,13 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
                     href={issue.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-sm font-medium leading-snug hover:underline"
+                    className="text-sm font-medium hover:text-brand"
                   >
                     {issue.title}
                   </a>
-                  <div className="tnum mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                  <div className="tnum mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                     {issue.labels.slice(0, 4).map((label) => (
-                      <span key={label} className="rounded border px-1.5 py-0.5">
+                      <span key={label} className="rounded-full border px-1.5 leading-[18px]">
                         {label}
                       </span>
                     ))}
@@ -193,11 +195,11 @@ export function IssuesPicker({ owner, name }: { owner: string; name: string }) {
                 </div>
                 <Button
                   size="sm"
-                  variant={queued ? "secondary" : "default"}
+                  variant={queued ? "ghost" : "outline"}
                   disabled={queued || enqueue.isPending}
                   onClick={() => pick(issue)}
                 >
-                  <Play className="size-4" />
+                  <Play />
                   {queued ? "Queued" : "Work on this"}
                 </Button>
               </div>
@@ -226,10 +228,10 @@ function Toggle({
       onClick={onClick}
       title={title}
       className={cn(
-        "rounded-full border px-3 py-1 font-mono text-xs transition-colors",
+        "h-8 rounded-md border px-2.5 text-xs transition-colors",
         active
-          ? "border-transparent bg-foreground text-background"
-          : "text-muted-foreground hover:bg-muted",
+          ? "border-brand bg-brand/10 text-foreground"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground",
       )}
     >
       {children}

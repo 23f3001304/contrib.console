@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { EmptyNote } from "@/components/empty-note"
+import { PageHeader, SectionHeading } from "@/components/page-header"
 import { ChipField } from "@/components/chip-field"
 import { LanguageField } from "@/components/language-field"
 import { SuggestionCard } from "@/components/suggestion-card"
@@ -56,35 +57,37 @@ export function DiscoverPanel() {
     [repos.data],
   )
 
-  useEffect(() => {
-    if (prefs.data && !seeded) {
-      setLanguages(prefs.data.languages)
-      setTopics(prefs.data.topics)
-      setMinStars(prefs.data.minStars)
-      setSort(prefs.data.sort)
-      setSeeded(true)
-    }
-  }, [prefs.data, seeded])
+  if (prefs.data && !seeded) {
+    setLanguages(prefs.data.languages)
+    setTopics(prefs.data.topics)
+    setMinStars(prefs.data.minStars)
+    setSort(prefs.data.sort)
+    setSeeded(true)
+    setLoading(true)
+  }
 
   useEffect(() => {
     if (!seeded) return
-    void loadFirst(false)
-  }, [seeded])
-
-  async function loadFirst(refresh: boolean) {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await getRepoSuggestions(1, refresh)
-      setItems(data)
-      setPage(1)
-    } catch (err) {
-      setError((err as Error).message)
-      setItems([])
-    } finally {
-      setLoading(false)
+    let cancelled = false
+    getRepoSuggestions(1, false)
+      .then((data) => {
+        if (cancelled) return
+        setItems(data)
+        setPage(1)
+        setError(null)
+      })
+      .catch((err: Error) => {
+        if (cancelled) return
+        setError(err.message)
+        setItems([])
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
     }
-  }
+  }, [seeded])
 
   async function refresh() {
     if (!prefs.data) return
@@ -171,20 +174,16 @@ export function DiscoverPanel() {
   const noLanguages = languages.length === 0
 
   return (
-    <div className="space-y-8">
-      <div>
-        <p className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
-          discover
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-          Find repos to contribute to
-        </h1>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Discover"
+        description="Find repositories to contribute to. Refresh saves these filters as your preferences."
+      />
 
-      <div className="sticky top-0 z-10 space-y-4 rounded-lg border bg-card/95 p-4 backdrop-blur">
+      <div className="space-y-4 rounded-lg border bg-card p-4">
         <LanguageField value={languages} onChange={setLanguages} />
         <ChipField
-          label="topics (optional)"
+          label="Topics (optional)"
           items={topics}
           draft={topicDraft}
           onDraft={setTopicDraft}
@@ -198,26 +197,27 @@ export function DiscoverPanel() {
         />
         <div className="flex flex-wrap items-end gap-4">
           <div className="space-y-1.5">
-            <Label className="font-mono text-xs text-muted-foreground">
-              min stars
+            <Label htmlFor="discover-min-stars" className="text-[13px] font-medium">
+              Minimum stars
             </Label>
             <Input
+              id="discover-min-stars"
               type="number"
               min={0}
               value={minStars}
               onChange={(e) => setMinStars(Number(e.target.value) || 0)}
-              className="tnum h-9 w-28 font-mono"
+              className="tnum w-28 font-mono"
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="font-mono text-xs text-muted-foreground">sort</Label>
+            <Label htmlFor="discover-sort" className="text-[13px] font-medium">Sort by</Label>
             <Select value={sort} onValueChange={(value) => setSort(value as RepoSort)}>
-              <SelectTrigger className="h-9 w-44">
+              <SelectTrigger id="discover-sort" className="w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="stars">most stars</SelectItem>
-                <SelectItem value="updated">recently active</SelectItem>
+                <SelectItem value="stars">Most stars</SelectItem>
+                <SelectItem value="updated">Recently active</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -231,10 +231,9 @@ export function DiscoverPanel() {
           </Button>
         </div>
         <div className="flex items-center gap-2 border-t pt-4">
-          <Search className="size-4 shrink-0 text-muted-foreground" />
           <Input
             value={manual}
-            placeholder="Search GitHub repositories directly (e.g. 'stdlib' or 'facebook/react')"
+            placeholder="Search GitHub directly, e.g. stdlib or facebook/react"
             onChange={(e) => setManual(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -242,9 +241,9 @@ export function DiscoverPanel() {
                 void handleSearch()
               }
             }}
-            className="h-9 font-mono text-sm"
+            className="font-mono"
           />
-          <Button variant="secondary" onClick={handleSearch} disabled={searching} className="gap-1.5">
+          <Button variant="outline" onClick={handleSearch} disabled={searching}>
             {searching ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
@@ -253,7 +252,7 @@ export function DiscoverPanel() {
             Search
           </Button>
           {(searchResults.length > 0 || searchError || manual) && (
-            <Button variant="ghost" size="icon" onClick={clearSearch} className="size-9 shrink-0 text-muted-foreground hover:text-foreground">
+            <Button variant="ghost" size="icon" onClick={clearSearch} className="shrink-0 text-muted-foreground hover:text-foreground">
               <X className="size-4" />
             </Button>
           )}
@@ -262,30 +261,29 @@ export function DiscoverPanel() {
 
       {/* Search Results Panel */}
       {(searching || searchResults.length > 0 || searchError) && (
-        <div className="space-y-4 rounded-xl border border-dashed border-brand/20 bg-brand/5 p-5 animate-in fade-in-50 duration-200">
-          <div className="flex items-center justify-between">
-            <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-brand">
-              GitHub Search Results
-            </h2>
-            <Button variant="ghost" size="sm" onClick={clearSearch} className="h-7 text-xs font-mono">
-              Clear Results
-            </Button>
-          </div>
+        <section className="space-y-3">
+          <SectionHeading
+            count={searching ? undefined : searchResults.length}
+            actions={
+              <Button variant="ghost" size="sm" onClick={clearSearch}>
+                Clear results
+              </Button>
+            }
+          >
+            Search results
+          </SectionHeading>
 
           {searching && (
-            <div className="py-6 text-center text-sm font-mono text-muted-foreground">
-              Searching GitHub for "{manual}"...
-            </div>
+            <EmptyNote>Searching GitHub for "{manual}"...</EmptyNote>
           )}
 
           {searchError && (
-            <div className="py-2 text-center text-sm text-destructive font-mono">
-              {searchError}
-            </div>
+            <EmptyNote>{searchError}</EmptyNote>
           )}
 
           {searchResults.length > 0 && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="@container">
+            <div className="stagger grid gap-2 @lg:grid-cols-2">
               {searchResults.map((suggestion) => (
                 <SuggestionCard
                   key={`search-${suggestion.owner}/${suggestion.name}`}
@@ -299,8 +297,9 @@ export function DiscoverPanel() {
                 />
               ))}
             </div>
+            </div>
           )}
-        </div>
+        </section>
       )}
 
       {/* Discover Suggestions */}
@@ -316,7 +315,8 @@ export function DiscoverPanel() {
           )}
 
           {items.length > 0 && (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="@container">
+            <div className="stagger grid gap-2 @lg:grid-cols-2">
               {items.map((suggestion) => (
                 <SuggestionCard
                   key={`${suggestion.owner}/${suggestion.name}`}
@@ -329,6 +329,7 @@ export function DiscoverPanel() {
                   }
                 />
               ))}
+            </div>
             </div>
           )}
 

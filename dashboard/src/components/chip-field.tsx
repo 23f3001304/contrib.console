@@ -22,7 +22,7 @@ export function ChipField({
 }) {
   return (
     <div className="space-y-1.5">
-      <Label className="font-mono text-xs text-muted-foreground">{label}</Label>
+      <Label className="text-[13px] font-medium">{label}</Label>
       <div className="flex flex-wrap items-center gap-2">
         {items.map((item) => (
           <Badge
