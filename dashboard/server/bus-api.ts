@@ -11,6 +11,12 @@ import { handleDiscoveryRoutes } from "./discovery-routes"
 import { handleWorkRoutes } from "./work-routes"
 import { handleReviewRoutes } from "./review-routes"
 import { handlePrRoutes } from "./pr-routes"
+import { handleQuestionRoutes } from "./question-routes"
+import { handleSetupRoutes } from "./setup-routes"
+import { handleRepoFileRoutes } from "./repo-files-routes"
+import { handleMemoryRoutes } from "./memory-routes"
+import { handleRunsRoutes } from "./runs-routes"
+import { handleTerminalRoutes } from "./terminal-routes"
 
 export interface BusApiOptions {
   githubToken?: string
@@ -51,6 +57,12 @@ export function busApi(options: BusApiOptions = {}): Plugin {
           if (await handleWorkRoutes(ctx)) return
           if (await handleReviewRoutes(ctx)) return
           if (await handlePrRoutes(ctx)) return
+          if (await handleQuestionRoutes(ctx)) return
+          if (await handleSetupRoutes(ctx)) return
+          if (await handleRepoFileRoutes(ctx)) return
+          if (await handleMemoryRoutes(ctx)) return
+          if (await handleRunsRoutes(ctx)) return
+          if (await handleTerminalRoutes(ctx)) return
           sendJson(res, 404, {
             error: "not found",
             method: ctx.method,
