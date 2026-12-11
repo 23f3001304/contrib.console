@@ -23,7 +23,7 @@ async function pushBranch(
 ): Promise<void> {
   const url = `https://${token}@github.com/${headOwner}/${name}.git`
   await execFileAsync("git", ["-C", repoDir, "push", url, `${branch}:${branch}`], {
-    timeout: 120_000,
+    timeout: 120_000, windowsHide: true,
   })
 }
 
