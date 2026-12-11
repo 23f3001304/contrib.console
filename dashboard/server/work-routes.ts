@@ -4,6 +4,7 @@ import type {
   RepoIssues,
   RepoMap,
   RepoRef,
+  WorkerControl,
   WorkerSchedule,
 } from "../src/lib/bus/types"
 import { DEFAULT_SCHEDULE } from "../src/lib/bus/defaults"
@@ -26,11 +27,16 @@ function normalizeSchedule(input: unknown): WorkerSchedule {
         ? body.prompt
         : DEFAULT_SCHEDULE.prompt,
     bypassPermissions: body.bypassPermissions !== false,
-    agentCommand:
-      typeof body.agentCommand === "string" && body.agentCommand.trim()
-        ? body.agentCommand
-        : "agy",
+    agentCommand: typeof body.agentCommand === "string" ? body.agentCommand.trim() : "",
     parallelism: Boolean(body.parallelism),
+    planApproval: body.planApproval !== false,
+    maxMinutes:
+      typeof body.maxMinutes === "number" && body.maxMinutes > 0
+        ? Math.min(600, Math.floor(body.maxMinutes))
+        : 0,
+    interruptKey: body.interruptKey === "ctrl+c" ? "ctrl+c" : "esc",
+    autoLaunch: body.autoLaunch !== false,
+    maxParallel: Math.max(1, Math.min(8, Math.floor(Number(body.maxParallel) || 3))),
   }
 }
 
@@ -42,17 +48,48 @@ export async function handleWorkRoutes(ctx: RouteContext): Promise<boolean> {
     sendJson(res, 200, await pipeline.readJson("schedule.json", DEFAULT_SCHEDULE))
     return true
   }
+  if (route === "/schedule/state" && method === "GET") {
+    sendJson(res, 200, await pipeline.readJson("schedule-state.json", {}))
+    return true
+  }
   if (route === "/schedule" && method === "PUT") {
     const next = normalizeSchedule(await readBody(req))
+    if (!next.agentCommand) {
+      sendJson(res, 400, { error: "Set the command that starts your agent CLI." })
+      return true
+    }
     await pipeline.writeJson("schedule.json", next)
     sendJson(res, 200, next)
     return true
   }
   if (route === "/schedule/run-now" && method === "POST") {
+    const control = (await pipeline.readJson("worker-control.json", { paused: false })) as WorkerControl
+    if (control.paused) await pipeline.writeJson("worker-control.json", { ...control, paused: false, pausedAt: undefined })
     await pipeline.writeJson("schedule-trigger.json", {
       requestedAt: new Date().toISOString(),
     })
     sendJson(res, 200, { ok: true })
+    return true
+  }
+
+  if (route === "/worker/control" && method === "GET") {
+    sendJson(res, 200, await pipeline.readJson("worker-control.json", { paused: false }))
+    return true
+  }
+  if (route === "/worker/control" && method === "POST") {
+    const body = ((await readBody(req)) ?? {}) as { action?: string }
+    const current = (await pipeline.readJson("worker-control.json", { paused: false })) as WorkerControl
+    const now = new Date().toISOString()
+    let next: WorkerControl
+    if (body.action === "pause") next = { ...current, paused: true, pausedAt: now }
+    else if (body.action === "resume") next = { ...current, paused: false, pausedAt: undefined }
+    else if (body.action === "stop") next = { ...current, paused: true, pausedAt: now, stopRequestedAt: now }
+    else {
+      sendJson(res, 400, { error: "action must be pause, resume or stop" })
+      return true
+    }
+    await pipeline.writeJson("worker-control.json", next)
+    sendJson(res, 200, next)
     return true
   }
 

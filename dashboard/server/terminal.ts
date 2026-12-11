@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { openSync } from "node:fs"
+import { mkdirSync, openSync } from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import type { Plugin } from "vite"
@@ -19,11 +19,11 @@ function portOpen(port: number): Promise<boolean> {
   })
 }
 
-// The terminal's PTY (where claude runs) lives in a standalone worker-host
-// process, not in this dev server, so restarting or stopping the dashboard
-// never stops the worker. Here we only make sure that process is running; the
-// browser connects to it directly on its own port. Start it by hand any time
-// with `npm run worker`.
+// The terminals (where the agents run) live in a standalone worker host, not in
+// this dev server, so restarting or stopping the dashboard never stops the
+// worker. Here we only make sure it is running, under its supervisor so a crash
+// restarts it; the browser connects to it directly on its own port. Start it by
+// hand any time with `npm run worker`.
 export function terminal(): Plugin {
   return {
     name: "embedded-terminal",
@@ -31,7 +31,8 @@ export function terminal(): Plugin {
       try {
         if (await portOpen(PORT)) return
         const root = path.resolve(server.config.root, "..")
-        const script = path.join(server.config.root, "server", "worker-host.mjs")
+        const script = path.join(server.config.root, "server", "worker-supervisor.mjs")
+        mkdirSync(path.join(root, "pipeline"), { recursive: true })
         const log = openSync(path.join(root, "pipeline", "worker-host.log"), "a")
         const child = spawn(process.execPath, [script], {
           cwd: root,

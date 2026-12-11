@@ -37,7 +37,23 @@ export function createPipeline(root: string): Pipeline {
     async writeJson(relPath: string, data: unknown): Promise<void> {
       const full = resolveInPipeline(relPath)
       await fs.mkdir(path.dirname(full), { recursive: true })
-      await fs.writeFile(full, JSON.stringify(data, null, 2) + "\n", "utf8")
+      // Temp file + rename, so the worker never reads half a file. Windows can
+      // refuse the rename briefly while a reader has the file open.
+      const tmp = `${full}.${process.pid}.${Date.now()}.tmp`
+      await fs.writeFile(tmp, JSON.stringify(data, null, 2) + "\n", "utf8")
+      for (let i = 0; ; i++) {
+        try {
+          await fs.rename(tmp, full)
+          return
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code ?? ""
+          if (i >= 7 || !["EPERM", "EACCES", "EBUSY"].includes(code)) {
+            await fs.rm(tmp, { force: true })
+            throw err
+          }
+          await new Promise((r) => setTimeout(r, 15 * (i + 1)))
+        }
+      }
     },
     async listJson<T>(dirRel: string): Promise<T[]> {
       const dir = resolveInPipeline(dirRel)

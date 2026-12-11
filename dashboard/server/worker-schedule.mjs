@@ -1,27 +1,41 @@
-import { readFileSync, writeFileSync, unlinkSync, promises as fs } from "node:fs"
+import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { writeFileAtomic } from "./fsx.mjs"
+import { buildAgentCommand, readJson as readJsonFile } from "./agent-command.mjs"
 import path from "node:path"
-import crypto from "node:crypto"
 
-const stripAnsi = (s) =>
-  s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b[()][AB0]/g, "")
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const DEFAULT_PROMPT =
   "Start a worker run per WORKER.md: take the top approved or queued issue, make one small change (max 50 lines, max 2 files), write a commit review for me, then stop. Do not push. You are granted full permission to read/write/modify any file within the scoped directory by default. If you need any tool, pull and install it directly within the scoped directory (e.g., .tools/) and invoke its binary directly by path; do not run global installs or modify the system PATH."
 
+const QUESTIONS_NOTE =
+  " Read pipeline/answers.md first: it holds my answers to earlier questions, and they still apply. If you need a decision from me, write it to pipeline/questions per WORKER.md instead of only asking in the terminal."
+const PLAN_NOTE =
+  " Plan first: before you edit any file for a task, write pipeline/plans/<taskId>.md (goal, the files you will change and why, the approach, how you will check it, risks) and a question file in pipeline/questions with kind \"plan\", the taskId, planPath, question \"Approve the plan for <issue>?\" and options [\"Approve plan\", \"Revise plan\"], then stop and wait. Implement only after the answer approves it; if I ask for a revision, rewrite the plan and ask again. Skip this only when an approved plan for that task already exists and your change stays inside it."
+const KEYS = { esc: "\x1b", "ctrl+c": "\x03" }
+
 const RESUME_PROMPT =
   "A commit review was just answered in the dashboard. Apply the newest response in pipeline/responses now, per WORKER.md: if it is approve, continue toward the issue with the next small commit (or finish the task if that was the final commit); if it is changes-requested, make the requested change as one new small reviewed commit. Then write the new review and stop. Do not push."
 
-// Drives scheduled and on-demand worker runs by typing into the live terminal.
-// Reads the schedule the dashboard saved and, at each due time (or when you
-// click Run now), launches the configured agent and tells it to
-// start the worker. Runs inside the worker host so it works with no browser open.
-export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
-  let lastLaunchedCommand = null
+const ACTIVE = ["selected", "cloning", "in-progress", "changes-requested"]
+const DONE = ["approved", "pushed", "pr-open"]
+
+// Drives scheduled and on-demand runs by typing into terminal sessions. With
+// parallel runs off, everything goes to the main terminal. With them on, each
+// queued task gets its own terminal and its own agent, up to maxParallel.
+// Runs inside the worker host, so it works with no browser open.
+export function startScheduler({ root, sessions }) {
+  const lastCommand = new Map()
   const configPath = path.join(root, "pipeline", "schedule.json")
   const statePath = path.join(root, "pipeline", "schedule-state.json")
   const triggerPath = path.join(root, "pipeline", "schedule-trigger.json")
   const resumePath = path.join(root, "pipeline", "resume-trigger.json")
+  // One file per answered review, so answering two reviews at once loses neither.
+  const resumeDir = path.join(root, "pipeline", "resume")
+  const controlPath = path.join(root, "pipeline", "worker-control.json")
+  const messagesPath = path.join(root, "pipeline", "messages.json")
+  const queueDir = path.join(root, "pipeline", "queue")
 
   const readJson = (file, fallback) => {
     try {
@@ -33,101 +47,295 @@ export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
   const state = readJson(statePath, { firedDay: {}, lastIntervalFire: null })
   const saveState = () => {
     try {
-      writeFileSync(statePath, JSON.stringify(state, null, 2))
+      writeFileAtomic(statePath, JSON.stringify(state, null, 2))
     } catch {
       // pipeline not ready; retried on the next tick
     }
   }
+  const record = (patch) => {
+    Object.assign(state, patch)
+    saveState()
+  }
   let busy = false
 
-  function agentRunning() {
-    return /esc to interrupt|\? for shortcuts|welcome back|release-notes|│\s*>|antigravity|agy|ollama|>>>|#\s*$/i.test(
-      stripAnsi(getRecent()),
-    )
+  const localDay = (d = new Date()) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  const tasks = () => {
+    try {
+      return readdirSync(queueDir)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => readJson(path.join(queueDir, f), null))
+        .filter((t) => t && t.taskId)
+    } catch {
+      return []
+    }
+  }
+  const activeTasks = () =>
+    tasks()
+      .filter((t) => ACTIVE.includes(t.status))
+      .sort((a, b) => String(a.selectedAt ?? "").localeCompare(String(b.selectedAt ?? "")))
+
+  const worktreeOf = (taskId) => path.join(root, "repos", ".worktrees", taskId)
+  const cloneOf = (taskId) => {
+    const [owner, name] = taskId.split("__")
+    return path.join(root, "repos", `${owner}__${name}`)
   }
 
-  function promptFor(cfg) {
-    let p = (cfg.prompt && cfg.prompt.trim()) || DEFAULT_PROMPT
-    if (cfg.parallelism === true) {
-      p += " Parallel multi-tasking is enabled: you can spawn subagents or background shells to process multiple queued issues in parallel, or iterate through them sequentially. Do not stop or wait for reviews on completed commits; proceed directly to work on and write commits for subsequent queued tasks in the pipeline."
+  function taskNote(taskId) {
+    const [owner, name] = taskId.split("__")
+    const clone = `repos/${owner}__${name}`
+    let p = ""
+    {
+      p += ` Work only on task ${taskId} (its queue file is pipeline/queue/${taskId}.json). Other agents are working on the other queued issues in their own terminals at the same time, often in the same repo: do not touch their branches, worktrees, plans or reviews.`
+      p += ` The shared clone ${clone} must stay on the branch it is on: never check out, switch, reset or edit files there. Do all your work in a worktree of your own: git -C ${clone} worktree add ../.worktrees/${taskId} -b <your branch> <base branch> (drop -b if the branch already exists), then edit, lint, test and commit only inside repos/.worktrees/${taskId}. Commits there land on your branch in the shared repo, which is where I review and push from. If ${clone} does not exist yet, create the file ${clone}.cloning before cloning and delete it after; if that file already exists, another agent is cloning, so wait for it to disappear.`
     }
     return p
   }
 
-  async function launch(cfg, promptText) {
-    let cmd = cfg.agentCommand || "agy"
-    const isAgy = /\b(agy)(\.exe)?\b/i.test(cmd)
-    const isClaude = /\b(claude)(\.exe)?\b/i.test(cmd)
+  function promptFor(cfg, taskId, extra = "") {
+    let p = (cfg.prompt && cfg.prompt.trim()) || DEFAULT_PROMPT
+    if (taskId) p += taskNote(taskId) + extra
+    if (cfg.planApproval !== false) p += PLAN_NOTE
+    return p + QUESTIONS_NOTE
+  }
 
-    const sessionFile = path.join(root, "pipeline", "worker-session.json")
-    let sessionMap = {}
+  const readControl = () => readJson(controlPath, { paused: false })
+  const saveControl = (c) => {
     try {
-      const raw = await fs.readFile(sessionFile, "utf8")
-      sessionMap = JSON.parse(raw)
+      writeFileAtomic(controlPath, JSON.stringify(c, null, 2))
     } catch {
-      sessionMap = {}
+      // retried on the next tick
     }
-
-    if (isClaude && !sessionMap.claude) {
-      sessionMap.claude = crypto.randomUUID()
-    }
-    if (isAgy && !sessionMap.agy) {
-      sessionMap.agy = crypto.randomUUID()
-    }
-
+  }
+  function note(text, taskId = "worker") {
+    const list = readJson(messagesPath, [])
+    list.push({ taskId, at: new Date().toISOString(), text })
     try {
-      await fs.mkdir(path.dirname(sessionFile), { recursive: true })
-      await fs.writeFile(sessionFile, JSON.stringify(sessionMap, null, 2), "utf8")
+      writeFileAtomic(messagesPath, JSON.stringify(list, null, 2))
     } catch {
-      // ignore
+      // messages are best effort
     }
+  }
+  async function interrupt(id, cfg) {
+    const key = KEYS[cfg?.interruptKey] ?? KEYS.esc
+    sessions.write(id, key)
+    await delay(300)
+    sessions.write(id, key)
+  }
+  function markRunStart(id, text) {
+    const c = readControl()
+    const runs = { ...(c.runs ?? {}), [id]: { startedAt: new Date().toISOString(), prompt: text.slice(0, 120) } }
+    saveControl({ ...c, runs, runStartedAt: runs.main?.startedAt ?? c.runStartedAt, runPrompt: text.slice(0, 120), limitHitAt: undefined })
+  }
 
-    const sessionId = isClaude ? sessionMap.claude : sessionMap.agy
-
-    if (cfg.bypassPermissions !== false) {
-      if (isAgy && !cmd.toLowerCase().includes("--dangerously-skip-permissions")) {
-        cmd += " --dangerously-skip-permissions"
+  // Pause, stop and the per-run time limit, applied to every terminal.
+  async function controls() {
+    const control = readControl()
+    const cfg = readJson(configPath, {})
+    const all = sessions.all()
+    if (control.stopRequestedAt && control.stopHandledAt !== control.stopRequestedAt) {
+      for (const s of all) if (sessions.agentRunning(s.id)) await interrupt(s.id, cfg)
+      await delay(800)
+      for (const s of all) {
+        if (s.id === "main") sessions.restart("main")
+        else sessions.close(s.id)
       }
-      if (isAgy && !cmd.toLowerCase().includes("--sandbox")) {
-        cmd += " --sandbox"
+      saveControl({ ...readControl(), stopHandledAt: control.stopRequestedAt, pauseHandledAt: readControl().pausedAt, runStartedAt: undefined, runs: {} })
+      note("Stopped from the dashboard. Task terminals were closed and the main terminal restarted; nothing new runs until you resume.")
+      return true
+    }
+    if (control.paused && control.pausedAt && control.pauseHandledAt !== control.pausedAt) {
+      const busyNow = all.filter((s) => sessions.agentRunning(s.id) && sessions.idleMs(s.id) < 5000)
+      for (const s of busyNow) await interrupt(s.id, cfg)
+      saveControl({ ...readControl(), pauseHandledAt: control.pausedAt })
+      note(
+        `Paused from the dashboard.${busyNow.length ? ` Interrupted: ${busyNow.map((s) => s.label).join(", ")}.` : ""} No scheduled or queued runs start until you resume.`,
+      )
+    }
+    const max = Number(cfg.maxMinutes) || 0
+    if (max > 0) {
+      const runs = { ...(readControl().runs ?? {}) }
+      let changed = false
+      for (const [id, run] of Object.entries(runs)) {
+        if (!sessions.get(id)) {
+          delete runs[id]
+          changed = true
+          continue
+        }
+        if (run.limitHitAt) continue
+        if ((Date.now() - new Date(run.startedAt).getTime()) / 60000 < max) continue
+        if (sessions.idleMs(id) < 20000) {
+          await interrupt(id, cfg)
+          await delay(1500)
+          await typePrompt(
+            id,
+            `Time limit of ${max} minutes reached for this run. Stop working on code now. Write a short message to pipeline/messages.json per WORKER.md saying what is done and what is left, then stop.`,
+          )
+          note(`Run in ${sessions.get(id).label} interrupted after the ${max} minute limit. The agent was asked to record its progress.`, sessions.get(id).taskId ?? "worker")
+        }
+        runs[id] = { ...run, limitHitAt: new Date().toISOString() }
+        changed = true
       }
-      if (isClaude && !cmd.toLowerCase().includes("--permission-mode")) {
-        cmd += " --permission-mode bypassPermissions"
-      }
+      if (changed) saveControl({ ...readControl(), runs, limitHitAt: runs.main?.limitHitAt ?? readControl().limitHitAt })
     }
+    return control.paused === true
+  }
 
-    if (isClaude && !cmd.toLowerCase().includes("--session-id")) {
-      cmd += ` --session-id ${sessionId}`
-    }
-    if (isAgy && !cmd.toLowerCase().includes("--conversation")) {
-      cmd += ` --conversation ${sessionId}`
-    }
+  async function typePrompt(id, text) {
+    sessions.write(id, text)
+    await delay(800)
+    sessions.write(id, "\r")
+  }
 
-    if (agentRunning()) {
-      if (lastLaunchedCommand && lastLaunchedCommand !== cmd && restart) {
-        restart()
-        await delay(2000)
+  // Starts the configured agent in one terminal if none is running, waits until
+  // its screen settles, then types the prompt. Never answers the agent's own prompts.
+  async function launch(id, cfg, promptText) {
+    const cmd = buildAgentCommand(root, cfg, id)
+    if (!cmd) {
+      note("No agent command is set in Settings > Automation, so the run did not start.")
+      return false
+    }
+    const err = sessions.get(id) ? sessions.summary(sessions.get(id)).error : null
+    if (err && /usage or rate limit|kept exiting/.test(err)) {
+      note(`${sessions.get(id).label}: run not started. ${err}`, sessions.get(id).taskId ?? "worker")
+      return false
+    }
+    markRunStart(id, promptText)
+    if (sessions.agentRunning(id)) {
+      const prev = lastCommand.get(id)
+      if (prev && prev !== cmd) {
+        sessions.restart(id)
+        await delay(2500)
       } else {
-        write(promptText + "\r\n")
-        lastLaunchedCommand = cmd
-        return
+        await typePrompt(id, promptText)
+        lastCommand.set(id, cmd)
+        return true
       }
     }
-    write(cmd + "\r\n")
-    lastLaunchedCommand = cmd
-    // Wait for the agent's input box or prompt, accepting the one-time bypass warning if it
-    // appears, then send the prompt.
+    // A fresh terminal starts its agent by itself after a moment; launchAgent
+    // only types the command if that has not happened.
     const start = Date.now()
-    while (Date.now() - start < 25000) {
+    await delay(3000)
+    sessions.launchAgent(id)
+    lastCommand.set(id, cmd)
+    while (Date.now() - start < 35000) {
       await delay(700)
-      const recent = stripAnsi(getRecent())
-      if (/bypass permissions|do you want to proceed|accept the risk/i.test(recent)) {
-        write("\r\n")
-      }
-      if (/\? for shortcuts|esc to interrupt|│\s*>|antigravity|agy|ollama|>>>|#\s*$/i.test(recent)) break
+      if (sessions.agentRunning(id) && sessions.idleMs(id) > 1500) break
     }
-    await delay(700)
-    write(promptText + "\r\n")
+    if (!sessions.agentRunning(id)) {
+      note(`The agent did not start in ${sessions.get(id)?.label ?? id} after typing "${cfg.agentCommand}". Check that terminal for an error.`)
+      return false
+    }
+    await delay(500)
+    await typePrompt(id, promptText)
+    return true
+  }
+
+  // One run: main alone, or one terminal per active task when parallel.
+  async function runAll(cfg, slot) {
+    const work = activeTasks()
+    if (cfg.parallelism === true && work.length) {
+      const limit = Math.max(1, Math.min(8, Number(cfg.maxParallel) || 3))
+      // A task terminal whose agent is alive is mid-task (working, or waiting on
+      // a plan, question or review): leave it alone and count it as a used slot.
+      // A run that stopped at the time limit is not mid-task: Run now continues it.
+      const runs = readControl().runs ?? {}
+      const stopped = new Set(
+        sessions
+          .all()
+          .filter((s) => s.taskId && runs[s.id]?.limitHitAt)
+          .map((s) => s.taskId),
+      )
+      // Only terminals working on an active task use a slot; one waiting for a
+      // review or a PR is parked and leaves its slot free.
+      const activeIds = new Set(work.map((t) => t.taskId))
+      const held = new Set(
+        sessions
+          .all()
+          .filter((s) => s.taskId && activeIds.has(s.taskId) && sessions.agentRunning(s.id) && !stopped.has(s.taskId))
+          .map((s) => s.taskId),
+      )
+      const fresh = work.filter((t) => !held.has(t.taskId)).slice(0, Math.max(0, limit - held.size))
+      const results = await Promise.all(
+        fresh.map(async (t) => {
+          const s = sessions.create({ taskId: t.taskId })
+          const more = stopped.has(t.taskId)
+            ? " Your last run on this task stopped at the time limit. Your progress note is in pipeline/messages.json and your work is in your worktree: continue from there."
+            : ""
+          return (await launch(s.id, cfg, promptFor(cfg, t.taskId, more))) ? "started" : "failed"
+        }),
+      )
+      const started = results.filter((r) => r === "started").length
+      const waiting = work.length - held.size - fresh.length
+      const result =
+        `${started} started` +
+        (held.size ? `, ${held.size} already running` : "") +
+        (waiting > 0 ? `, ${waiting} waiting for a free terminal` : "")
+      record({ lastRun: { at: new Date().toISOString(), slot, result } })
+      return started > 0 || held.size > 0
+    }
+    const ok = await launch("main", cfg, promptFor(cfg))
+    record({ lastRun: { at: new Date().toISOString(), slot, result: ok ? "started" : "failed" } })
+    return ok
+  }
+
+  // Task terminals close themselves once their task is finished and quiet.
+  function tidy() {
+    const byId = new Map(tasks().map((t) => [t.taskId, t]))
+    let freed = false
+    for (const s of sessions.all()) {
+      if (s.id === "main" || !s.taskId) continue
+      const t = byId.get(s.taskId)
+      if ((!t || DONE.includes(t.status)) && sessions.idleMs(s.id) > 120000) {
+        sessions.close(s.id)
+        freed = true
+        removeWorktree(s.taskId)
+      }
+    }
+    return freed
+  }
+
+  // A finished task's worktree goes once its work is committed. The branch
+  // stays in the shared clone, which is where pushes and PRs come from.
+  function removeWorktree(taskId) {
+    const dir = worktreeOf(taskId)
+    if (!existsSync(dir)) return
+    try {
+      const dirty = execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8", windowsHide: true }).trim()
+      if (dirty) return
+      execFileSync("git", ["-C", cloneOf(taskId), "worktree", "remove", dir], { windowsHide: true })
+    } catch {
+      // Left in place; nothing depends on it being gone.
+    }
+  }
+
+  // Which terminal answers a task's review: its own terminal if it has one or
+  // had one (its conversation is kept), otherwise main.
+  function terminalForTask(taskId, cfg) {
+    if (!taskId) return "main"
+    const open = sessions.all().find((s) => s.taskId === taskId)
+    if (open) return open.id
+    const known = readJsonFile(path.join(root, "pipeline", "worker-session.json"), {})?.sessions?.[`task-${taskId}`]
+    if (known || existsSync(worktreeOf(taskId)) || cfg.parallelism === true) return sessions.create({ taskId }).id
+    return "main"
+  }
+
+  function pendingResumes() {
+    const out = []
+    let names = []
+    try {
+      names = readdirSync(resumeDir).filter((n) => n.endsWith(".json"))
+    } catch {
+      // none yet
+    }
+    for (const n of names) {
+      const file = path.join(resumeDir, n)
+      const r = readJson(file, null)
+      if (r) out.push({ ...r, file })
+    }
+    const legacy = readJson(resumePath, null)
+    if (legacy) out.push({ ...legacy, file: resumePath })
+    return out.sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")))
   }
 
   function minutesSince(t, now) {
@@ -137,11 +345,35 @@ export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
 
   async function tick() {
     if (busy) return
+    busy = true
+    let paused = false
+    let freed = false
+    try {
+      paused = await controls()
+      freed = tidy()
+    } finally {
+      busy = false
+    }
+    if (paused) return
+
+    // A task terminal finished: give its slot to the next queued issue.
+    if (freed) {
+      const cfg = readJson(configPath, {})
+      if (cfg.parallelism === true && activeTasks().some((t) => !sessions.all().some((s) => s.taskId === t.taskId))) {
+        busy = true
+        try {
+          await runAll(cfg, "freed slot")
+        } finally {
+          busy = false
+        }
+        return
+      }
+    }
 
     // Run now: a one-shot trigger written by the dashboard.
     const trigger = readJson(triggerPath, null)
     if (trigger) {
-      if (getIdleMs() < 1500) return // terminal busy; keep the trigger, retry
+      if (sessions.idleMs("main") < 5000) return
       try {
         unlinkSync(triggerPath)
       } catch {
@@ -149,42 +381,49 @@ export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
       }
       busy = true
       try {
-        const runCfg = readJson(configPath, {})
-        await launch(runCfg, promptFor(runCfg))
+        await runAll(readJson(configPath, {}), "manual")
       } finally {
         busy = false
       }
       return
     }
 
-    // Resume: the dashboard answered a review. Nudge the worker to apply it,
-    // whether or not scheduled runs are enabled.
-    const resume = readJson(resumePath, null)
-    if (resume) {
-      if (getIdleMs() < 5000) return // wait until the worker is at a prompt
-      try {
-        unlinkSync(resumePath)
-      } catch {
-        // already consumed
-      }
+    // Reviews were answered: nudge the terminal that owns each task.
+    const resumes = pendingResumes()
+    if (resumes.length) {
+      const cfg = readJson(configPath, {})
       busy = true
       try {
-        const resumeCfg = readJson(configPath, {})
-        let text = RESUME_PROMPT
-        if (resumeCfg.parallelism === true) {
-          text += " Continue working on all other queued issues concurrently or sequentially as well."
+        const jobs = []
+        for (const resume of resumes) {
+          const id = terminalForTask(resume.taskId ?? null, cfg)
+          // A busy terminal gets the answer on a later tick.
+          if (sessions.agentRunning(id) && sessions.idleMs(id) < 5000) continue
+          if (jobs.some((j) => j.id === id)) continue
+          try {
+            unlinkSync(resume.file)
+          } catch {
+            continue
+          }
+          const own = id !== "main" && resume.taskId ? taskNote(resume.taskId) : ""
+          const text = RESUME_PROMPT + (resume.taskId ? ` The review is for task ${resume.taskId}.` : "") + own + QUESTIONS_NOTE
+          jobs.push({ id, run: launch(id, cfg, text) })
         }
-        await launch(resumeCfg, text)
+        const results = await Promise.all(jobs.map((j) => j.run))
+        if (jobs.length) {
+          const ok = results.filter(Boolean).length
+          record({ lastRun: { at: new Date().toISOString(), slot: "review", result: `${ok} of ${jobs.length} continued` } })
+        }
       } finally {
         busy = false
       }
-      return
+      if (resumes.length) return
     }
 
     const cfg = readJson(configPath, null)
     if (!cfg || !cfg.enabled) return
     const now = new Date()
-    const today = now.toISOString().slice(0, 10)
+    const today = localDay(now)
 
     let slot = null
     for (const t of cfg.times || []) {
@@ -195,19 +434,25 @@ export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
       }
     }
     if (!slot && cfg.intervalMinutes > 0) {
-      const last = state.lastIntervalFire
-        ? new Date(state.lastIntervalFire).getTime()
-        : 0
+      const last = state.lastIntervalFire ? new Date(state.lastIntervalFire).getTime() : 0
       if (Date.now() - last >= cfg.intervalMinutes * 60000) slot = "interval"
     }
     if (!slot) return
-    if (getIdleMs() < 5000) return // wait until the terminal is at a prompt
+    if (sessions.idleMs("main") < 5000) return
 
-    busy = true
-    try {
-      await launch(cfg, promptFor(cfg))
+    const markFired = () => {
       if (slot === "interval") state.lastIntervalFire = new Date().toISOString()
       else state.firedDay[slot] = today
+    }
+    if (activeTasks().length === 0) {
+      markFired()
+      record({ lastRun: { at: new Date().toISOString(), slot, result: "skipped: nothing queued" } })
+      return
+    }
+    busy = true
+    try {
+      await runAll(cfg, slot)
+      markFired()
       saveState()
     } finally {
       busy = false
@@ -220,7 +465,7 @@ export function startScheduler({ root, write, getRecent, getIdleMs, restart }) {
     saveState()
   }
   const timer = setInterval(() => {
-    tick().catch(() => {})
-  }, 8000)
+    tick().catch((err) => console.error(`[scheduler] ${err.message}`))
+  }, 3000)
   return () => clearInterval(timer)
 }

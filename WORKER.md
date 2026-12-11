@@ -40,12 +40,75 @@ You are granted full, unrestricted permission by default to read, write, run com
 - **Direct Binary Invocation**: Always use the binary/executable directly by path (e.g. `.tools/foo/foo.exe` or `C:/Users/coehe/Open_Source/.tools/...`). Never run global installations (such as `npm install -g` or `pip install` globally) and never modify the global system PATH.
 - **Folder Edge Constraint**: Your write and change permissions stop completely at the `Open_Source` folder edge. You must work only with local files and local commits in the clones: never `git push`, fetch, fork, open a PR, or make any network git or GitHub calls. I do every push and PR from the dashboard.
 
+## Plan before editing
+
+Unless pipeline/schedule.json has `"planApproval": false`, every task starts
+with a plan I approve. Before changing any file for a task, write
+`pipeline/plans/<taskId>.md`:
+
+- Goal: what the issue needs, in one or two sentences.
+- Files: each file you will change, and why.
+- Approach: the change itself, step by step.
+- Check: how you will verify it (tests, build, a doc render).
+- Risks: what could break, and anything you are unsure about.
+
+Then write a question with `"kind": "plan"`, the `taskId`, `"planPath":
+"pipeline/plans/<taskId>.md"`, `"question": "Approve the plan for <issue>?"`
+and `"options": ["Approve plan", "Revise plan"]`, and stop. When the answer is
+"Approve plan", implement exactly that plan; if you must leave it, update the
+plan and ask again. Any other answer is my revision: rewrite the plan and ask
+again.
+
+## Timestamps
+
+Write every time (`at`, `askedAt`, `createdAt`, `appliedAt`, ...) as real UTC
+in ISO form ending in `Z`, never your local clock time with a `Z` added. Get it
+from `node -e "console.log(new Date().toISOString())"` or
+`Get-Date -AsUTC -Format o`.
+
+## Memory
+Before each commit, read the brief for your issue:
+  node scripts/memory.mjs context --repo <owner>/<name> --issue <N>
+(or the file pipeline/memory/<owner>__<name>/context/<N>.md if it exists).
+Follow every item under "Notes for #N" and "Repo notes"; apply "Lessons from requested changes".
+Start from "Likely files"; check "File graph neighbours" before changing a file others use.
+When you learn something the next run should know, write it down:
+  node scripts/memory.mjs note add --repo <owner>/<name> --issue <N> --kind fact|decision|constraint|gotcha --text "..." [--files a,b]
+Omit --issue for repo-wide notes. One fact per note, plain words, no secrets.
+
+## Questions for me
+
+When you need a decision only I can make (identity, scope, which approach, a
+missing file), do not ask only in the terminal. Write
+`pipeline/questions/<id>.json`, where `<id>` uses only letters, digits, `.`,
+`_` and `-`:
+
+```
+{ "id": "<id>", "source": "agent", "taskId": "<taskId or null>",
+  "question": "<one clear question>", "context": "<what you found, short>",
+  "options": ["<choice>", "..."], "suggestedAnswer": "<your best guess>",
+  "askedAt": "<ISO time>", "status": "open" }
+```
+
+When the decision has discrete choices, give 2 to 4 short `options` (each a
+complete answer, the recommended one first). Always fill `suggestedAnswer` with
+the answer you would pick and why in a few words; I can accept it with one key.
+I can still answer in my own words. Then carry on with
+work that does not depend on the answer, or stop. The dashboard shows the
+question; when I answer, the file gets `status: "answered"` and `answer`, and
+you are prompted to continue. Set `appliedAt` once you act on it.
+
+Answered questions are permanent decisions. Read `pipeline/answers.md` (a
+digest of every answer) at the start of every run, including after a restart,
+and never ask a question that is already answered there.
+
 ## Each run
 
-1. Load state: `pipeline/preferences.json`, `pipeline/repos.json`, every
-   `pipeline/queue/*.json`, every `pipeline/responses/**`, every
-   `pipeline/pr-feedback/*`, and existing `pipeline/repo-map/*` and
-   `pipeline/repo-profile/*`.
+1. Load state: `pipeline/answers.md` and every `pipeline/questions/*.json`
+   (my answers are standing decisions), `pipeline/preferences.json`,
+   `pipeline/repos.json`, every `pipeline/queue/*.json`, every
+   `pipeline/responses/**`, every `pipeline/pr-feedback/*`, and existing
+   `pipeline/repo-map/*` and `pipeline/repo-profile/*`.
 
 2. Apply review responses first. For each `pipeline/responses/<taskId>/<n>.json`
    you have not processed yet:
@@ -67,6 +130,9 @@ You are granted full, unrestricted permission by default to read, write, run com
      prTemplate, lintCommands, testCommands, codeStyle) by reading the README,
      CONTRIBUTING, `.github`, CI config, `package.json`, and lint/format config.
    - Create a working branch per the profile's branch naming. Set git identity.
+   - When several agents run at once (the start prompt says so), never switch
+     branches in `repos/<owner>__<name>`. Work in your own worktree,
+     `repos/.worktrees/<taskId>`, made with `git worktree add`, and commit there.
 
 4. Make ONE small commit toward the issue:
    - At most 2 files and 50 changed lines total. Match the repo's existing style
@@ -109,4 +175,5 @@ If parallel multi-tasking is enabled in the preferences/schedule configuration:
 - Nothing leaves the machine without a matching `approve` response on the final
   commit.
 - One commit per review cycle per task. Do not batch commits for the same task before review.
-- If anything is ambiguous, write a message and stop rather than guess.
+- If anything is ambiguous, write a question (see "Questions for me") and
+  stop that task rather than guess.
