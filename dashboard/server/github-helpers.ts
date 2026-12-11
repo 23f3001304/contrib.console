@@ -74,7 +74,7 @@ export function repoReason(item: SearchReposItem): string {
   return `${lang}, ${formatCount(item.stargazers_count)} stars, ${freshness}, has good first issues`
 }
 
-export function toRankedIssue(item: SearchIssuesItem): RankedIssue {
+export function toRankedIssue(item: SearchIssuesItem, noOpenPr = false): RankedIssue {
   const labels = item.labels.map((label) =>
     typeof label === "string" ? label : label.name,
   )
@@ -94,7 +94,7 @@ export function toRankedIssue(item: SearchIssuesItem): RankedIssue {
     createdAt: item.created_at,
     updatedAt: item.updated_at,
     score,
-    reason: `${item.comments} comments, updated ${ageDays}d ago, no open PR`,
+    reason: `${item.comments} ${item.comments === 1 ? "comment" : "comments"}, updated ${ageDays}d ago${noOpenPr ? ", no open PR" : ""}`,
   }
 }
 

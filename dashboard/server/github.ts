@@ -195,7 +195,7 @@ export class GitHubClient {
       : await this.listOpenIssues(owner, name, filters)
     return items
       .filter((item) => !item.pull_request)
-      .map(toRankedIssue)
+      .map((item) => toRankedIssue(item, filters.noOpenPr))
       .sort((a, b) => b.score - a.score)
   }
 
