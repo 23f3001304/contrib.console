@@ -17,7 +17,8 @@ it as you.
 
 - Your GitHub token lives in `dashboard/.env.local`, read only by the dev
   server. It never reaches the browser or any third party.
-- The worker is Claude Code running in a terminal on your machine. The dashboard
+- The worker is an agent CLI (chosen in Settings > Automation: Claude Code, Codex, Gemini, Aider or any
+  other command) running in terminals on your machine. The dashboard
   talks to it through plain JSON files in `pipeline/`, not a remote queue.
 - Commits stay local. The worker is blocked from any network git call, so
   nothing leaves until you approve a diff and open the PR yourself.
@@ -27,7 +28,9 @@ it as you.
 1. **Discover** - pick languages, get repo suggestions, approve repos.
 2. **Pick** - queue an issue, filtered by label, unassigned, and no linked PR.
 3. **Map** - the worker clones the repo, maps it, and makes one small commit.
-4. **Review** - read the diff and per-file notes, then approve or request changes.
+4. **Review** - approve the agent's plan, then read each commit's diff and
+   per-file notes and approve or request changes. Questions the agent asks land
+   in the Questions inbox with suggested answers.
 5. **Ship** - write the PR description; the dashboard pushes and opens it as you.
 
 ## Constraints
@@ -38,7 +41,8 @@ it as you.
 | Review | every commit, before the next one |
 | Push and PR | manual, opened by you, as you |
 | Author | your git identity, no co-author |
-| Worker | Claude Code in an embedded terminal |
+| Worker | any agent CLI, one terminal per issue when parallel runs are on |
+| Isolation | each parallel agent works in its own git worktree |
 
 ## Setup
 
@@ -50,13 +54,29 @@ echo "GITHUB_TOKEN=ghp_your_token" > .env.local
 npm run dev
 ```
 
-Open `localhost:5173`, go to the Terminal tab, and run `claude`. Set a schedule
-in Settings if you want it to start itself.
+The dev server starts the worker (its supervisor and terminal host) in the
+background if it is not already running; `npm run worker` starts it by hand.
+
+Open `localhost:5173` and finish the setup checklist. The Terminals page shows
+the agent; Settings > Automation sets the agent, a schedule, parallel runs and a
+time limit per run.
+
+## Fault tolerance
+
+- `npm run worker` runs a supervisor that restarts the terminal host if it
+  crashes, waiting longer after each crash.
+- Terminals, their scrollback and each agent's conversation come back after a
+  restart; an agent that exits mid-run is restarted and asked to continue.
+- Usage limits are detected and not retried into; agents that keep crashing are
+  stopped with a clear error.
+- The bus files the worker and dashboard share are written atomically (temp file, then rename), so a crash never leaves half a file.
 
 ## Layout
 
 - `dashboard/` - the Vite and React app, plus dev-server plugins for the file
-  bus, the GitHub proxy, the embedded terminal, and the worker host.
+  bus and the GitHub proxy.
+- `dashboard/server/worker-*.mjs` - the supervisor, the terminal host and the
+  scheduler that drive the agents.
 - `pipeline/` - the JSON file bus between the app and the worker, created at
   runtime and not tracked.
 - `repos/` - clones of the repos you contribute to, not tracked.

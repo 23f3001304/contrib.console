@@ -9,3 +9,7 @@ repos/
 .claude/
 _*.mjs
 .DS_Store
+.tools/
+*.pid
+/AGENTS.md
+/CLAUDE.md
