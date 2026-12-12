@@ -43,7 +43,7 @@ export async function observedEvents(env: RunEnv): Promise<ObservedEvent[]> {
   return events
 }
 
-async function readJson<T>(file: string): Promise<T | null> {
+export async function readJson<T>(file: string): Promise<T | null> {
   try {
     return JSON.parse(await fs.readFile(file, "utf8")) as T
   } catch {
@@ -412,6 +412,10 @@ export interface TaskContext {
   forBranch(repo: string, branch: string): string | null
   // The only queued task for this repo, if there is exactly one.
   onlyTaskFor(repo: string): string | null
+  // Repos added in the dashboard (owner/name).
+  knownRepos: string[]
+  // Repo-level work with no issue (map requests), by request time.
+  repoSignals: { repo: string; at: string }[]
 }
 
 let taskCache: { at: number; ctx: TaskContext } | null = null
@@ -441,9 +445,25 @@ export async function taskContext(env: RunEnv): Promise<TaskContext> {
       if (m) repoOf.set(taskId, `${m[1]}/${m[2]}`)
     }
   }
+  const known = await readJson<{ owner?: string; name?: string }[]>(path.join(env.pipelineRoot, "repos.json"))
+  const knownRepos = (Array.isArray(known) ? known : [])
+    .filter((r) => r.owner && r.name)
+    .map((r) => `${r.owner}/${r.name}`)
+  const repoSignals: { repo: string; at: string }[] = []
+  for (const name of await listDir(path.join(env.pipelineRoot, "map-requests"))) {
+    if (!name.endsWith(".json")) continue
+    const r = await readJson<{ repo?: { owner?: string; name?: string }; requestedAt?: string }>(
+      path.join(env.pipelineRoot, "map-requests", name),
+    )
+    if (r?.repo?.owner && r.repo.name && r.requestedAt) {
+      repoSignals.push({ repo: `${r.repo.owner}/${r.repo.name}`, at: r.requestedAt })
+    }
+  }
   const tasksFor = (repo: string) => [...repoOf.entries()].filter(([, r]) => r === repo).map(([id]) => id)
   const ctx: TaskContext = {
     signals,
+    knownRepos,
+    repoSignals,
     forBranch(repo, branch) {
       const byBranch = tasksFor(repo).find((id) => branch && branchOf.get(id) === branch)
       return byBranch ?? ctx.onlyTaskFor(repo)

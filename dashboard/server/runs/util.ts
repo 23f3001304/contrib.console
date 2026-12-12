@@ -200,6 +200,34 @@ export function mergeSteps(turns: RunTurn[], extra: RunStep[]): RunTurn[] {
   return out
 }
 
+const PIPELINE_REPO_FILE = /^pipeline\/(?:repo-map|repo-profile|map-requests|issues)\/([^/]+?)__([^/]+?)\.json$|^pipeline\/memory\/([^/]+?)__([^/]+?)\//
+
+export function runRepos(files: RunFile[]): string[] {
+  const out: string[] = []
+  const add = (r: string) => {
+    if (!out.includes(r)) out.push(r)
+  }
+  for (const f of files) {
+    if (f.repo) {
+      add(f.repo)
+      continue
+    }
+    const m = PIPELINE_REPO_FILE.exec(f.path)
+    if (m) add(`${m[1] ?? m[3]}/${m[2] ?? m[4]}`)
+  }
+  return out
+}
+
+// Known repos named in the given text (owner/name, as a whole word).
+export function mentionedRepos(texts: (string | undefined)[], known: string[]): string[] {
+  const out: string[] = []
+  for (const repo of known) {
+    const re = new RegExp(`(^|[^\\w./-])${escapeRe(repo)}(?![\\w-])`, "i")
+    if (texts.some((t) => t && re.test(t))) out.push(repo)
+  }
+  return out
+}
+
 export function filesEdited(files: RunFile[]): string[] {
   return files.filter((f) => f.edits > 0).map((f) => (f.repo ? `${f.repo.split("/")[1]}/${f.path}` : f.path))
 }

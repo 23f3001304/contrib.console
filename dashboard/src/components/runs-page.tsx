@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils"
 import { ago } from "@/lib/time"
 import { EmptyNote } from "@/components/empty-note"
 import { PageHeader } from "@/components/page-header"
-import { inScope, parseTaskId, ScopeRail, useScope, type Scope } from "@/components/scope"
+import { inRepoScope, inScope, parseTaskId, ScopeRail, useScope, type Scope } from "@/components/scope"
 import { useLiveRun, useRun, useRuns } from "@/lib/bus/hooks"
 import type { LiveRun, RunDetail, RunFile, RunStep, RunSummary, RunTurn, StepKind } from "@/lib/bus/client"
 
@@ -96,7 +96,8 @@ function statusOf(run: RunSummary, live?: LiveRun): RunStatus {
 
 function runInScope(scope: Scope, run: RunSummary): boolean {
   if (!scope.repo) return true
-  return run.taskIds.some((t) => inScope(scope, t))
+  if (run.taskIds.length) return run.taskIds.some((t) => inScope(scope, t))
+  return (run.repos ?? []).some((r) => inRepoScope(scope, r, null))
 }
 
 function taskLabel(taskId: string): string {
@@ -131,7 +132,11 @@ export function RunsPage() {
         <aside className="w-[232px] shrink-0 overflow-y-auto border-r px-2 py-3">
           <ScopeRail
             label="runs"
-            entries={all.map((r) => ({ taskId: r.taskIds[0] ?? null, attention: statusOf(r, live) !== "finished" }))}
+            entries={all.map((r) => ({
+              taskId: r.taskIds[0] ?? null,
+              repo: r.taskIds.length ? null : (r.repos?.[0] ?? null),
+              attention: statusOf(r, live) !== "finished",
+            }))}
           />
         </aside>
         <RunList
@@ -367,6 +372,12 @@ function RunRow({
                 {taskLabel(t)}
               </span>
             ))}
+            {run.taskIds.length === 0 &&
+              (run.repos ?? []).slice(0, 1).map((r) => (
+                <span key={r} className="shrink-0 rounded border px-1 font-mono text-2xs leading-4" title={r}>
+                  {r.split("/")[1]}
+                </span>
+              ))}
             {!compact && <span className="ml-auto shrink-0 truncate font-mono text-2xs">{run.agent}</span>}
           </span>
         </span>
@@ -528,6 +539,17 @@ function RunDetailView({ id }: { id: string }) {
                   </span>
                 )
               })
+            ) : d.repos?.length ? (
+              d.repos.map((r) => (
+                <Link
+                  key={r}
+                  to={`/runs?repo=${encodeURIComponent(r)}`}
+                  className="rounded border px-1.5 font-mono text-xs leading-5 hover:border-brand hover:text-brand"
+                  title={`Show runs for ${r}`}
+                >
+                  {r}
+                </Link>
+              ))
             ) : (
               <span className="text-xs">not tied to an issue</span>
             )}

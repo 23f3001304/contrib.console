@@ -1,8 +1,10 @@
+import path from "node:path"
 import type { LiveRun, RunAdapter, RunDetail, RunEnv, RunStep, RunSummary } from "../model"
-import { FileTally, clip, filesEdited, tallySteps } from "../util"
+import { FileTally, clip, filesEdited, mentionedRepos, runRepos, tallySteps } from "../util"
 import {
   agentLabel,
   observedEvents,
+  readJson,
   taskContext,
   terminalEpisodes,
   terminalSignal,
@@ -22,6 +24,10 @@ interface Cluster {
   end: number
   events: ObservedEvent[]
   episodes: TerminalEpisode[]
+  // The task whose terminal did this work, or "main".
+  lane: string
+  // Tasks that have a terminal of their own: never the main terminal's work.
+  ownTerminal: Set<string>
 }
 
 async function clusters(env: RunEnv): Promise<Cluster[]> {
@@ -30,31 +36,50 @@ async function clusters(env: RunEnv): Promise<Cluster[]> {
   for (const e of await observedEvents(env)) {
     const start = Date.parse(e.step.at)
     if (!Number.isFinite(start) || start > horizon) continue
-    const end = e.step.endAt ? Date.parse(e.step.endAt) : start
+    // A question waiting for an answer is not agent work: its wait must not
+    // join the runs before and after it into one.
+    const end = e.step.endAt && e.step.kind !== "ask" ? Date.parse(e.step.endAt) : start
     items.push({ start, end: Number.isFinite(end) ? end : start, event: e })
   }
   for (const ep of await terminalEpisodes(env)) {
     items.push({ start: Date.parse(ep.start), end: Date.parse(ep.end), episode: ep })
   }
   items.sort((a, b) => a.start - b.start)
+  // Agents run side by side, one terminal per task. Work for a task that has
+  // its own terminal is its own run; everything else is the main terminal's.
+  const sessions = await readJson<{ taskId?: string | null }[]>(path.join(env.pipelineRoot, "terminal-sessions.json"))
+  const ownTerminal = new Set(
+    (Array.isArray(sessions) ? sessions : []).map((s) => s.taskId).filter((id): id is string => Boolean(id)),
+  )
+  const laneOf = (e?: ObservedEvent) => {
+    const id = e?.taskId?.replace(/^plan-/, "")
+    return id && ownTerminal.has(id) ? id : "main"
+  }
   const out: Cluster[] = []
+  const lastIn = new Map<string, Cluster>()
   for (const it of items) {
-    const last = out[out.length - 1]
+    const lane = laneOf(it.event)
+    const last = lastIn.get(lane)
     if (last && it.start - last.end <= GAP_MS) {
       last.end = Math.max(last.end, it.end)
       if (it.event) last.events.push(it.event)
       if (it.episode) last.episodes.push(it.episode)
       continue
     }
-    out.push({
-      id: `observed-${new Date(it.start).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}`,
+    const stamp = new Date(it.start).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")
+    const cluster: Cluster = {
+      id: lane === "main" ? `observed-${stamp}` : `observed-${stamp}-${lane}`,
       start: it.start,
       end: it.end,
       events: it.event ? [it.event] : [],
       episodes: it.episode ? [it.episode] : [],
-    })
+      lane,
+      ownTerminal,
+    }
+    out.push(cluster)
+    lastIn.set(lane, cluster)
   }
-  return out
+  return out.sort((a, b) => a.end - b.end)
 }
 
 function episodeStep(ep: TerminalEpisode): RunStep {
@@ -90,7 +115,10 @@ function build(env: RunEnv, c: Cluster, latest: boolean, tasks: TaskContext): Ru
   const agent = agents[agents.length - 1] || (open || latest ? agentLabel(env.agentCommand) : "agent")
   const taskIds: string[] = []
   const addTask = (id?: string | null) => {
-    if (id && !taskIds.includes(id)) taskIds.push(id)
+    const own = id?.replace(/^plan-/, "")
+    if (!id || !own || taskIds.includes(id)) return
+    if (c.lane === "main" ? c.ownTerminal.has(own) : own !== c.lane) return
+    taskIds.push(id)
   }
   for (const e of c.events) addTask(e.taskId)
   const startIso = new Date(c.start).toISOString()
@@ -110,6 +138,13 @@ function build(env: RunEnv, c: Cluster, latest: boolean, tasks: TaskContext): Ru
     waiting: c.events.some((e) => e.step.kind === "ask" && e.step.source === "pipeline" && e.step.ok === undefined),
     isCurrent: open || latest,
     taskIds,
+    repos: [
+      ...new Set([
+        ...runRepos(files),
+        ...mentionedRepos(c.events.flatMap((e) => [e.step.label, e.step.preview]), tasks.knownRepos),
+        ...tasks.repoSignals.filter((s) => s.at >= startIso && s.at <= endIso).map((s) => s.repo),
+      ]),
+    ],
     ...tallySteps(turns),
     filesEdited: filesEdited(files),
     tokens: null,

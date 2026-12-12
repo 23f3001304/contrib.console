@@ -21,7 +21,9 @@ import {
   firstLines,
   lineDelta,
   mergeSteps,
+  mentionedRepos,
   oneLine,
+  runRepos,
   shortenPaths,
   tallySteps,
   type PathInfo,
@@ -742,6 +744,13 @@ function buildDetail(s: Session, events: ObservedEvent[], current: string | null
       tasks,
       [...new Set(files.filter((f) => f.edits > 0 && f.repo).map((f) => f.repo as string))],
     ),
+    repos: [
+      ...new Set([
+        ...runRepos(files),
+        ...mentionedRepos(events.flatMap((e) => [e.step.label, e.step.preview]), tasks.knownRepos),
+        ...tasks.repoSignals.filter((r) => r.at >= p.startedAt && r.at <= p.endedAt).map((r) => r.repo),
+      ]),
+    ],
     ...tallySteps(turns),
     filesEdited: filesEdited(files),
     tokens: p.tokens,

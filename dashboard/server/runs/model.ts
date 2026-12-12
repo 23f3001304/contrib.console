@@ -76,6 +76,8 @@ export interface RunSummary {
   isCurrent: boolean
   // Pipeline tasks (owner__repo__N) this run worked on; empty when none.
   taskIds: string[]
+  // Repos (owner/name) this run read or wrote, for runs not tied to an issue.
+  repos: string[]
   prompts: number
   steps: number
   stepCounts: Partial<Record<StepKind, number>>
