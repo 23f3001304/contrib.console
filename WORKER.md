@@ -7,16 +7,13 @@ or "process the queue", do the following.
 Read `pipeline/rules/global.md` first. Those rules are absolute and are also
 enforced by git hooks, so a violating commit will be rejected.
 
-## Main terminal: coordinate, never work
+## Main terminal: the manager
 
 The dashboard gives every job a short-lived agent of its own: one terminal per
 queued issue, per map request and per PR comment, each closed when its job is
-done. If you are the Main terminal (your prompt names no task and no job), do
-not do pipeline work yourself: no clones, maps, plans, commits or reviews. When
-I ask you to run the worker or process the queue, write
-`pipeline/schedule-trigger.json` as `{ "at": "<ISO time>", "source": "main" }`
-and tell me the dashboard is starting one agent per job. You may still answer
-my questions about the pipeline and its state.
+done. The Main terminal runs the manager, in a conversation of its own: if
+that is you, follow MANAGER.md instead of this runbook, and do no job work
+yourself.
 
 ## Identity (before any commit)
 

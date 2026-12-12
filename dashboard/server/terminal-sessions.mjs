@@ -3,7 +3,7 @@ import { appendMessage, writeFileAtomic, writeJsonAtomic } from "./fsx.mjs"
 import { execFile } from "node:child_process"
 import { readFileSync, readdirSync, mkdirSync } from "node:fs"
 import path from "node:path"
-import { agentFor, buildAgentCommand, listChildren, readJson } from "./agent-command.mjs"
+import { agentEnv, agentFor, buildAgentCommand, listChildren, readJson } from "./agent-command.mjs"
 import { createQuestionWatcher } from "./terminal-questions.mjs"
 
 const require = createRequire(import.meta.url)
@@ -74,7 +74,7 @@ export function createSessions({ root }) {
     s.cols = cols || s.cols || 100
     s.rows = rows || s.rows || 30
     s.questions.reset(s.cols, s.rows)
-    const pty = spawn(SHELL, [], { name: "xterm-color", cols: s.cols, rows: s.rows, cwd: root, env: process.env })
+    const pty = spawn(SHELL, [], { name: "xterm-color", cols: s.cols, rows: s.rows, cwd: root, env: agentEnv() })
     pty.onData((data) => {
       // A resize makes full-screen programs redraw; that is not the agent working.
       if (Date.now() - s.resizedAt > 4000) s.lastActivity = Date.now()
@@ -422,6 +422,10 @@ export function createSessions({ root }) {
     main: () => sessions.get("main"),
     all: () => [...sessions.values()],
     list: () => [...sessions.values()].map(summary),
+    tail: (id, lines = 40) => {
+      const s = sessions.get(id)
+      return s ? tail(s, lines) : null
+    },
     owner,
     create,
     close,

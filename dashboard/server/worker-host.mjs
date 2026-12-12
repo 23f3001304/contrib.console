@@ -8,7 +8,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import util from "node:util"
 import { startScheduler } from "./worker-schedule.mjs"
-import { agentFor } from "./agent-command.mjs"
+import { agentEnv, agentFor } from "./agent-command.mjs"
 import { createSessions } from "./terminal-sessions.mjs"
 
 const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\x1b[()][AB0]/g, "")
@@ -193,6 +193,23 @@ const server = createServer(async (req, res) => {
     if (!sessions.close(id)) return sendJson(res, 400, { error: "The main terminal cannot be closed." })
     return sendJson(res, 200, { ok: true })
   }
+  if (req.method === "GET" && parts[2] === "tail") {
+    const lines = Math.max(1, Math.min(400, Number(url.searchParams.get("lines")) || 40))
+    return sendJson(res, 200, { id, text: sessions.tail(id, lines) ?? "" })
+  }
+  // The manager agent in Main talks to the other agents through this. A busy
+  // agent is never typed over unless the caller insists.
+  if (req.method === "POST" && parts[2] === "send") {
+    const body = await readBody(req)
+    const text = typeof body.text === "string" ? body.text.replace(/\s*\n\s*/g, " ").trim().slice(0, 4000) : ""
+    if (!text) return sendJson(res, 400, { error: "text is required" })
+    if (!sessions.agentRunning(id)) return sendJson(res, 409, { error: "No agent is running in that terminal." })
+    if (!body.force && sessions.idleMs(id) < 5000) return sendJson(res, 409, { error: "That agent is busy; try again when it is idle, or send with force." })
+    sessions.write(id, text)
+    await new Promise((r) => setTimeout(r, 800))
+    sessions.write(id, "\r")
+    return sendJson(res, 200, { ok: true })
+  }
   if (req.method === "POST" && parts[2] === "interrupt") {
     const key = readScheduleConfig().interruptKey === "ctrl+c" ? "\x03" : "\x1b"
     sessions.write(id, key)
@@ -287,7 +304,7 @@ async function scrapeUsageStats() {
         const res = await execAsync(command, {
           cwd,
           timeout: 20000, windowsHide: true,
-          env: { ...process.env }
+          env: agentEnv()
         })
         stdout = res.stdout
       } catch (err) {

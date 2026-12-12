@@ -22,6 +22,16 @@ export const AGENTS = [
   { id: "aider", match: /\baider(\.exe)?\b/i, bypass: "--yes-always" },
 ]
 
+// When the dashboard was started from inside another Claude Code session, its
+// session markers would leak into every agent terminal: each agent would then
+// think it is that session's child (no saved transcripts, so no resume and no
+// Runs detail). Agents get the environment without them.
+const PARENT_SESSION_VAR = /^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_AGENT_SDK_.*|CLAUDE_PREVIEW_.*|MCP_SERVER_CONNECTION_BATCH_SIZE|MCP_CONNECTION_NONBLOCKING)$/
+
+export function agentEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !PARENT_SESSION_VAR.test(k)))
+}
+
 export function agentFor(cmd) {
   return AGENTS.find((a) => a.match.test(cmd || "")) ?? null
 }
@@ -59,11 +69,36 @@ export function sessionConversation(root, agentId, sessionId = "main", create = 
 
 // Builds the launch line from pipeline/schedule.json, the same way for the
 // scheduler and for each terminal's auto-start.
+export const MANAGER_PROMPT =
+  "You are the contrib.console manager in the Main terminal. You do not do job work yourself: every issue, map request and PR comment runs in an agent terminal of its own. Read MANAGER.md before acting, and use node scripts/agents.mjs to see and manage the other agents."
+
+// Main's agent is the manager. The first launch in that role starts a fresh
+// conversation, so worker history from before does not blur the role; the
+// old id is kept in worker-session.json.
+function managerConversation(root, agentId) {
+  const file = path.join(root, "pipeline", "worker-session.json")
+  const map = readJson(file, {})
+  if (map.mainRole === "manager" && map[agentId]) return
+  if (map[agentId]) map[`${agentId}BeforeManager`] = map[agentId]
+  map[agentId] = crypto.randomUUID()
+  map.mainRole = "manager"
+  try {
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileAtomic(file, JSON.stringify(map, null, 2))
+  } catch {
+    // retried on the next launch
+  }
+}
+
 export function buildAgentCommand(root, cfg, sessionId = "main") {
   const base = (cfg.agentCommand || "").trim()
   if (!base) return null
   const agent = agentFor(base)
   let cmd = base
+  if (sessionId === "main" && agent?.id === "claude") {
+    managerConversation(root, agent.id)
+    if (!/--append-system-prompt/.test(cmd)) cmd += ` --append-system-prompt "${MANAGER_PROMPT}"`
+  }
   if (agent && cfg.bypassPermissions !== false && agent.bypass) {
     const first = agent.bypass.split(" ")[0]
     if (!cmd.toLowerCase().includes(first.toLowerCase())) cmd += ` ${agent.bypass}`
