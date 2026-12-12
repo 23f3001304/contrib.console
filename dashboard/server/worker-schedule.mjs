@@ -233,10 +233,12 @@ export function startScheduler({ root, sessions }) {
     return true
   }
 
-  // One run: main alone, or one terminal per active task when parallel.
+  // One run: one short-lived agent per active task, each in its own terminal,
+  // plus one per pending map request or PR comment. Main only coordinates.
   async function runAll(cfg, slot) {
+    const side = await spawnSide(cfg, newWork().filter((i) => i.kind !== "task"))
     const work = activeTasks()
-    if (cfg.parallelism === true && work.length) {
+    if (work.length) {
       const limit = Math.max(1, Math.min(8, Number(cfg.maxParallel) || 3))
       // A task terminal whose agent is alive is mid-task (working, or waiting on
       // a plan, question or review): leave it alone and count it as a used slot.
@@ -273,20 +275,37 @@ export function startScheduler({ root, sessions }) {
         `${started} started` +
         (held.size ? `, ${held.size} already running` : "") +
         (waiting > 0 ? `, ${waiting} waiting for a free terminal` : "")
-      record({ lastRun: { at: new Date().toISOString(), slot, result } })
-      return started > 0 || held.size > 0
+      record({ lastRun: { at: new Date().toISOString(), slot, result: result + (side ? `, ${side} side jobs` : "") } })
+      return started > 0 || held.size > 0 || side > 0
     }
-    const ok = await launch("main", cfg, promptFor(cfg))
-    record({ lastRun: { at: new Date().toISOString(), slot, result: ok ? "started" : "failed" } })
-    return ok
+    record({ lastRun: { at: new Date().toISOString(), slot, result: side ? `${side} side jobs started` : "nothing to do" } })
+    return side > 0
   }
 
   // Task terminals close themselves once their task is finished and quiet.
   function tidy() {
     const byId = new Map(tasks().map((t) => [t.taskId, t]))
+    // A map request being generated still belongs to its agent.
+    const pendingSide = new Set(newWork().filter((i) => i.kind !== "task").map((i) => i.sideId))
+    for (const e of listJson(mapRequestDir)) {
+      const r = e.data.repo ?? {}
+      if (e.data.status === "generating" && r.owner && r.name) pendingSide.add(`map__${r.owner}__${r.name}`)
+    }
+    const asking = new Set(
+      listJson(path.join(root, "pipeline", "questions"))
+        .filter((e) => e.data.status === "open" || (e.data.status === "answered" && !e.data.appliedAt))
+        .map((e) => e.data.taskId),
+    )
     let freed = false
     for (const s of sessions.all()) {
       if (s.id === "main" || !s.taskId) continue
+      if (isSide(s.taskId)) {
+        if (!pendingSide.has(s.taskId) && !asking.has(s.taskId) && sessions.idleMs(s.id) > 60000) {
+          sessions.close(s.id)
+          freed = true
+        }
+        continue
+      }
       const t = byId.get(s.taskId)
       if ((!t || DONE.includes(t.status)) && sessions.idleMs(s.id) > 120000) {
         sessions.close(s.id)
@@ -317,9 +336,8 @@ export function startScheduler({ root, sessions }) {
     if (!taskId) return "main"
     const open = sessions.all().find((s) => s.taskId === taskId)
     if (open) return open.id
-    const known = readJsonFile(path.join(root, "pipeline", "worker-session.json"), {})?.sessions?.[`task-${taskId}`]
-    if (known || existsSync(worktreeOf(taskId)) || cfg.parallelism === true) return sessions.create({ taskId }).id
-    return "main"
+    void cfg
+    return sessions.create({ taskId }).id
   }
 
   function pendingResumes() {
@@ -361,11 +379,24 @@ export function startScheduler({ root, sessions }) {
     for (const e of listJson(mapRequestDir)) {
       const r = e.data.repo ?? {}
       if (e.data.status === "requested" && r.owner && r.name) {
-        items.push({ key: `map:${r.owner}/${r.name}:${e.data.requestedAt ?? ""}`, kind: "map", label: `a repo map for ${r.owner}/${r.name} (${path.relative(root, e.file).replace(/\\/g, "/")})` })
+        items.push({
+          key: `map:${r.owner}/${r.name}:${e.data.requestedAt ?? ""}`,
+          kind: "map",
+          sideId: `map__${r.owner}__${r.name}`,
+          label: `map ${r.name}`,
+          job: `build the repo map for ${r.owner}/${r.name}, requested in pipeline/map-requests/${e.name}, exactly as WORKER.md step 3 describes`,
+        })
       }
     }
     for (const e of listJson(prFeedbackDir)) {
-      items.push({ key: `pr:${e.name}:${e.data.comment ? String(e.data.comment).length : 0}`, kind: "pr", label: `a PR comment (pipeline/pr-feedback/${e.name})` })
+      const stem = e.name.replace(/\.json$/, "")
+      items.push({
+        key: `pr:${e.name}:${e.data.comment ? String(e.data.comment).length : 0}`,
+        kind: "pr",
+        sideId: `pr__${stem}`,
+        label: `PR ${stem.split("__").slice(1).join("#")}`,
+        job: `address the PR comment in pipeline/pr-feedback/${e.name} exactly as the Pull requests section of WORKER.md describes`,
+      })
     }
     return items
   }
@@ -386,31 +417,36 @@ export function startScheduler({ root, sessions }) {
     if (cfg.autoRun === false) return false
     const fresh = newWork().filter((i) => !seen()[i.key])
     if (!fresh.length) return false
-    const parallel = cfg.parallelism === true
-    const forMain = parallel ? fresh.filter((i) => i.kind !== "task") : fresh
-    const forTasks = parallel ? fresh.filter((i) => i.kind === "task") : []
-    // Wait for a quiet main terminal; a working agent gets the news next tick.
-    // Never type over the agent's own on-screen menu: wait until it is answered.
-    const onScreenAsk = listJson(path.join(root, "pipeline", "questions")).some(
-      (e) => e.data.status === "open" && e.data.source === "terminal" && (e.data.session ?? "main") === "main",
-    )
-    if (forMain.length && (onScreenAsk || (sessions.agentRunning("main") && sessions.idleMs("main") < 8000))) return false
     markSeen(fresh)
     busy = true
     try {
-      const done = []
-      if (forTasks.length) done.push(runAll(cfg, "new work"))
-      if (forMain.length) {
-        const what = forMain.map((i) => i.label).join("; ")
-        const text = `New work was added in the dashboard: ${what}. Re-read WORKER.md and handle it now.` + " " + promptFor(cfg)
-        done.push(launch("main", cfg, text))
-      }
-      const results = await Promise.all(done)
-      record({ lastRun: { at: new Date().toISOString(), slot: "new work", result: results.every(Boolean) ? "started" : "failed" } })
+      await runAll(cfg, "new work")
     } finally {
       busy = false
     }
     return true
+  }
+
+  // Side jobs (map requests, PR comments) each get a short-lived agent of
+  // their own, scoped to that one job. Returns how many were started.
+  const isSide = (taskId) => /^(map|pr)__/.test(String(taskId ?? ""))
+  function sidePrompt(i) {
+    return (
+      `You are a short-lived agent with one job: ${i.job}. Do only that: no queued issues, no reviews, no other repos. ` +
+      `Any question or message you write must have "taskId": "${i.sideId}" so the answer comes back to you. ` +
+      `When the job is done, stop. Do not push.` +
+      QUESTIONS_NOTE
+    )
+  }
+  async function spawnSide(cfg, items) {
+    const jobs = []
+    for (const i of items) {
+      const open = sessions.all().find((s) => s.taskId === i.sideId)
+      if (open && sessions.agentRunning(open.id)) continue
+      const s = sessions.create({ taskId: i.sideId, label: i.label })
+      jobs.push(launch(s.id, cfg, sidePrompt(i)))
+    }
+    return (await Promise.all(jobs)).filter(Boolean).length
   }
 
   function minutesSince(t, now) {
@@ -434,7 +470,7 @@ export function startScheduler({ root, sessions }) {
     // A task terminal finished: give its slot to the next queued issue.
     if (freed) {
       const cfg = readJson(configPath, {})
-      if (cfg.parallelism === true && activeTasks().some((t) => !sessions.all().some((s) => s.taskId === t.taskId))) {
+      if (activeTasks().some((t) => !sessions.all().some((s) => s.taskId === t.taskId))) {
         busy = true
         try {
           await runAll(cfg, "freed slot")
@@ -448,7 +484,6 @@ export function startScheduler({ root, sessions }) {
     // Run now: a one-shot trigger written by the dashboard.
     const trigger = readJson(triggerPath, null)
     if (trigger) {
-      if (sessions.idleMs("main") < 5000) return
       try {
         unlinkSync(triggerPath)
       } catch {
@@ -516,13 +551,12 @@ export function startScheduler({ root, sessions }) {
       if (Date.now() - last >= cfg.intervalMinutes * 60000) slot = "interval"
     }
     if (!slot) return
-    if (sessions.idleMs("main") < 5000) return
 
     const markFired = () => {
       if (slot === "interval") state.lastIntervalFire = new Date().toISOString()
       else state.firedDay[slot] = today
     }
-    if (activeTasks().length === 0) {
+    if (activeTasks().length === 0 && !newWork().some((i) => i.kind !== "task")) {
       markFired()
       record({ lastRun: { at: new Date().toISOString(), slot, result: "skipped: nothing queued" } })
       return
