@@ -107,19 +107,33 @@ and never ask a question that is already answered there.
 1. Load state: `pipeline/answers.md` and every `pipeline/questions/*.json`
    (my answers are standing decisions), `pipeline/preferences.json`,
    `pipeline/repos.json`, every `pipeline/queue/*.json`, every
-   `pipeline/responses/**`, every `pipeline/pr-feedback/*`, and existing
-   `pipeline/repo-map/*` and `pipeline/repo-profile/*`.
+   `pipeline/responses/**`, every `pipeline/pr-feedback/*`, every
+   `pipeline/map-requests/*.json`, and existing `pipeline/repo-map/*` and
+   `pipeline/repo-profile/*`.
 
 2. Apply review responses first. For each `pipeline/responses/<taskId>/<n>.json`
    you have not processed yet:
    - decision `changes`: read the comments, adjust the code, and make a new small
-     commit for review (step 4).
+     commit for review (step 5).
    - decision `approve`, not the final commit: continue to the next commit.
    - decision `approve` and the review was `isFinal`: the work is done. Do NOT
      push or open the PR. Set task status to `approved` and post a message that
      it is ready for me to open from the dashboard. I open every PR myself.
 
-3. For each queued task with no work started:
+3. Process map requests. For each `pipeline/map-requests/<owner>__<name>.json`
+   whose `status` is `requested` (or `generating` with no map file yet, left
+   over from a run that stopped):
+   - Set its `status` to `generating`.
+   - Ensure the repo is cloned at `repos/<owner>__<name>` (clone if missing).
+   - Write `pipeline/repo-map/<owner>__<name>.json` and
+     `pipeline/repo-profile/<owner>__<name>.json` exactly as described in
+     step 4.
+   - Set its `status` to `done`. If it cannot be done (clone fails, repo
+     missing), set `status` to `error` and add an `error` field saying why.
+   A map request needs no plan approval: it only reads the repo and writes
+   these two files. Do this even when the queue is empty.
+
+4. For each queued task with no work started:
    - Ensure the repo is cloned at `repos/<owner>__<name>` (clone if missing).
    - Run `node scripts/install-hooks.mjs repos/<owner>__<name>`.
    - Generate `pipeline/repo-map/<owner>__<name>.json` (summary, stack,
@@ -134,7 +148,7 @@ and never ask a question that is already answered there.
      branches in `repos/<owner>__<name>`. Work in your own worktree,
      `repos/.worktrees/<taskId>`, made with `git worktree add`, and commit there.
 
-4. Make ONE small commit toward the issue:
+5. Make ONE small commit toward the issue:
    - At most 2 files and 50 changed lines total. Match the repo's existing style
      and structure. No em dash. No AI fingerprint.
    - Run the repo's lint and tests from the profile; they must pass.
@@ -160,7 +174,7 @@ PR is local commits in the clone.
 
 - `pipeline/pr-feedback/<owner>__<name>__<number>.json` `{ repo, prNumber, comment }`:
   treat `comment` as review feedback and make one small reviewed commit on the
-  PR's branch that addresses it (step 4). Do NOT push. I review it and push the
+  PR's branch that addresses it (step 5). Do NOT push. I review it and push the
   update from the dashboard. Delete the file once the commit is written.
 
 ## Multi-tasking and Parallelism (if enabled in settings)
