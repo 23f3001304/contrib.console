@@ -36,6 +36,8 @@ export function startScheduler({ root, sessions }) {
   const controlPath = path.join(root, "pipeline", "worker-control.json")
   const messagesPath = path.join(root, "pipeline", "messages.json")
   const queueDir = path.join(root, "pipeline", "queue")
+  const mapRequestDir = path.join(root, "pipeline", "map-requests")
+  const prFeedbackDir = path.join(root, "pipeline", "pr-feedback")
 
   const readJson = (file, fallback) => {
     try {
@@ -338,6 +340,79 @@ export function startScheduler({ root, sessions }) {
     return out.sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")))
   }
 
+  // Work added in the dashboard since the last look: newly queued issues, map
+  // requests and PR comments. Each item is keyed by its own timestamp, so it
+  // starts a run once; queueing the same issue again counts as new.
+  const listJson = (dir) => {
+    try {
+      return readdirSync(dir)
+        .filter((n) => n.endsWith(".json"))
+        .map((n) => ({ name: n, file: path.join(dir, n), data: readJson(path.join(dir, n), null) }))
+        .filter((e) => e.data)
+    } catch {
+      return []
+    }
+  }
+  function newWork() {
+    const items = []
+    for (const t of tasks()) {
+      if (t.status === "selected") items.push({ key: `queue:${t.taskId}:${t.selectedAt ?? ""}`, kind: "task", taskId: t.taskId, label: `issue ${t.taskId}` })
+    }
+    for (const e of listJson(mapRequestDir)) {
+      const r = e.data.repo ?? {}
+      if (e.data.status === "requested" && r.owner && r.name) {
+        items.push({ key: `map:${r.owner}/${r.name}:${e.data.requestedAt ?? ""}`, kind: "map", label: `a repo map for ${r.owner}/${r.name} (${path.relative(root, e.file).replace(/\\/g, "/")})` })
+      }
+    }
+    for (const e of listJson(prFeedbackDir)) {
+      items.push({ key: `pr:${e.name}:${e.data.comment ? String(e.data.comment).length : 0}`, kind: "pr", label: `a PR comment (pipeline/pr-feedback/${e.name})` })
+    }
+    return items
+  }
+  const seen = () => (state.autoSeen ??= {})
+  function markSeen(items) {
+    const s = seen()
+    const at = new Date().toISOString()
+    for (const i of items) s[i.key] = at
+    const keys = Object.keys(s)
+    if (keys.length > 300) for (const k of keys.sort((a, b) => s[a].localeCompare(s[b])).slice(0, keys.length - 300)) delete s[k]
+    saveState()
+  }
+  // The first look after the host starts only records what is already there,
+  // so a restart does not replay old work.
+  if (!state.autoSeen) markSeen(newWork())
+
+  async function autoRun(cfg) {
+    if (cfg.autoRun === false) return false
+    const fresh = newWork().filter((i) => !seen()[i.key])
+    if (!fresh.length) return false
+    const parallel = cfg.parallelism === true
+    const forMain = parallel ? fresh.filter((i) => i.kind !== "task") : fresh
+    const forTasks = parallel ? fresh.filter((i) => i.kind === "task") : []
+    // Wait for a quiet main terminal; a working agent gets the news next tick.
+    // Never type over the agent's own on-screen menu: wait until it is answered.
+    const onScreenAsk = listJson(path.join(root, "pipeline", "questions")).some(
+      (e) => e.data.status === "open" && e.data.source === "terminal" && (e.data.session ?? "main") === "main",
+    )
+    if (forMain.length && (onScreenAsk || (sessions.agentRunning("main") && sessions.idleMs("main") < 8000))) return false
+    markSeen(fresh)
+    busy = true
+    try {
+      const done = []
+      if (forTasks.length) done.push(runAll(cfg, "new work"))
+      if (forMain.length) {
+        const what = forMain.map((i) => i.label).join("; ")
+        const text = `New work was added in the dashboard: ${what}. Re-read WORKER.md and handle it now.` + " " + promptFor(cfg)
+        done.push(launch("main", cfg, text))
+      }
+      const results = await Promise.all(done)
+      record({ lastRun: { at: new Date().toISOString(), slot: "new work", result: results.every(Boolean) ? "started" : "failed" } })
+    } finally {
+      busy = false
+    }
+    return true
+  }
+
   function minutesSince(t, now) {
     const [h, m] = t.split(":").map(Number)
     return now.getHours() * 60 + now.getMinutes() - (h * 60 + m)
@@ -419,6 +494,9 @@ export function startScheduler({ root, sessions }) {
       }
       if (resumes.length) return
     }
+
+    // New work: start a run without waiting for "run the worker".
+    if (await autoRun(readJson(configPath, {}))) return
 
     const cfg = readJson(configPath, null)
     if (!cfg || !cfg.enabled) return
