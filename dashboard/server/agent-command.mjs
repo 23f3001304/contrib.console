@@ -49,6 +49,15 @@ function claudeTranscript(root, id) {
   return path.join(os.homedir(), ".claude", "projects", slug, `${id}.jsonl`)
 }
 
+// The saved transcript of a terminal's agent conversation, where the CLI keeps
+// one we can find (Claude Code); null otherwise.
+export function conversationFile(root, cfg, sessionId) {
+  const agent = agentFor(cfg.agentCommand)
+  if (agent?.id !== "claude") return null
+  const id = sessionConversation(root, agent.id, sessionId, false)
+  return id ? claudeTranscript(root, id) : null
+}
+
 // The agent conversation id for one terminal session. Main keeps the top-level
 // keys ({claude: id}) that other readers use; other sessions live under "sessions".
 export function sessionConversation(root, agentId, sessionId = "main", create = true) {

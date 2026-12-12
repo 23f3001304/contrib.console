@@ -41,4 +41,7 @@ node scripts/agents.mjs run                       start an agent for every pendi
 - Interrupt, restart or close an agent only when I ask, or when `list` shows it
   stuck with an error and I agree.
 - Read `pipeline/answers.md` for decisions I already made.
+- Do not judge where a job stands from its screen alone: after a restart a
+  terminal can show an old conversation. Check the job's status in `list` and
+  its commits (`git -C repos/.worktrees/<task id> log --oneline -3`) first.
 - Never push, open PRs or make GitHub calls. I do that from the dashboard.

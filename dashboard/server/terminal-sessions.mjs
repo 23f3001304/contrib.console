@@ -3,7 +3,7 @@ import { appendMessage, writeFileAtomic, writeJsonAtomic } from "./fsx.mjs"
 import { execFile } from "node:child_process"
 import { readFileSync, readdirSync, mkdirSync } from "node:fs"
 import path from "node:path"
-import { agentEnv, agentFor, buildAgentCommand, listChildren, readJson } from "./agent-command.mjs"
+import { agentEnv, agentFor, buildAgentCommand, conversationFile, listChildren, readJson } from "./agent-command.mjs"
 import { createQuestionWatcher } from "./terminal-questions.mjs"
 
 const require = createRequire(import.meta.url)
@@ -172,15 +172,28 @@ export function createSessions({ root }) {
       write: (data) => ensure(s).write(data),
       getIdleMs: () => Date.now() - s.lastActivity,
       isAgentRunning: () => s.agentProc !== null,
+      // The agent's saved conversation, to check a typed answer reached it.
+      transcript: () => {
+        const file = conversationFile(root, readConfig(), id)
+        if (!file) return null
+        try {
+          return readFileSync(file, "utf8")
+        } catch {
+          return null
+        }
+      },
     })
     sessions.set(id, s)
     return s
   }
 
   // The session that answers for a task: its own one if open, else main.
+  // A job's answers go only to that job's terminal; with none open they wait
+  // until the scheduler opens it. Main, the manager, owns only general ones.
   function owner(taskId) {
-    if (taskId) for (const s of sessions.values()) if (s.taskId === taskId) return s.id
-    return "main"
+    if (!taskId) return "main"
+    for (const s of sessions.values()) if (s.taskId === taskId) return s.id
+    return null
   }
 
   function create({ label, taskId = null, launch = true, cols, rows } = {}) {

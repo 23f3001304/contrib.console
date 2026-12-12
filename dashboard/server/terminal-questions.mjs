@@ -53,7 +53,7 @@ function firstTextCol(text) {
 // Watches the worker's terminal through a headless xterm screen. When the agent
 // stops on a question, it is written to pipeline/questions so the dashboard can
 // answer it; answers are typed back into the terminal or sent as a prompt.
-export function createQuestionWatcher({ root, write, getIdleMs, isAgentRunning, session = { id: "main", taskId: null, isMain: true }, ownsTask = () => true }) {
+export function createQuestionWatcher({ root, write, getIdleMs, isAgentRunning, session = { id: "main", taskId: null, isMain: true }, ownsTask = () => true, transcript = () => null }) {
   // A terminal question belongs to the session whose screen showed it; older
   // files without a session belong to main.
   const mine = (q) => (q.session ?? "main") === session.id
@@ -251,7 +251,41 @@ export function createQuestionWatcher({ root, write, getIdleMs, isAgentRunning, 
     }
   }
 
+  // An answer typed into a job's agent whose conversation was then lost (the
+  // process restarted before it was saved, or the answer went elsewhere) is
+  // marked delivered but was never acted on. If the job's saved conversation
+  // has no delivery prompt naming it, send it again.
+  const LOST_AFTER_MS = 90_000
+  const RECENT_MS = 3 * 24 * 3600_000
+  const heard = new Set()
+  function redeliverLost(all) {
+    if (!session.taskId || !isAgentRunning() || getIdleMs() < 5000) return
+    const candidates = all.filter((e) => {
+      const q = e.q
+      if (q.source === "terminal" || q.status !== "answered" || !q.deliveredAt || heard.has(q.id)) return false
+      if (String(q.taskId ?? "").replace(/^plan-/, "") !== session.taskId || (q.redelivered ?? 0) >= 2) return false
+      const age = Date.now() - Date.parse(q.deliveredAt)
+      return age > LOST_AFTER_MS && age < RECENT_MS
+    })
+    if (!candidates.length) return
+    const text = transcript()
+    if (text === null) return
+    for (const e of candidates) {
+      const q = e.q
+      const said = new RegExp(`in the dashboard \\([^)]*\\b${q.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text)
+      if (said) {
+        heard.add(q.id)
+        continue
+      }
+      q.redelivered = (q.redelivered ?? 0) + 1
+      delete q.deliveredAt
+      delete q.appliedAt
+      save(e.file, q)
+    }
+  }
+
   async function deliver(all, current, idle) {
+    redeliverLost(all)
     const pending = all.filter((e) => e.q.status === "answered" && !e.q.deliveredAt)
     if (!pending.length) return
     const now = new Date().toISOString()

@@ -427,6 +427,26 @@ export function startScheduler({ root, sessions }) {
     return true
   }
 
+  // An answer for a job whose terminal is closed waits for that job's agent:
+  // open its terminal, where the agent resumes its own conversation and the
+  // answer is typed in once it is idle. Main never takes a job's answer.
+  function reopenForAnswers() {
+    const waiting = listJson(path.join(root, "pipeline", "questions")).filter(
+      (e) => e.data.taskId && e.data.source !== "terminal" && e.data.status === "answered" && !e.data.deliveredAt,
+    )
+    let opened = 0
+    for (const e of waiting) {
+      const taskId = e.data.taskId
+      if (sessions.all().some((s) => s.taskId === taskId)) continue
+      const id = String(taskId).replace(/^plan-/, "")
+      if (id !== taskId && sessions.all().some((s) => s.taskId === id)) continue
+      sessions.create({ taskId: id })
+      note(`Opened a terminal for ${id} to hand it your answer (${e.data.id}).`, id)
+      opened++
+    }
+    return opened
+  }
+
   // Side jobs (map requests, PR comments) each get a short-lived agent of
   // their own, scoped to that one job. Returns how many were started.
   const isSide = (taskId) => /^(map|pr)__/.test(String(taskId ?? ""))
@@ -462,6 +482,7 @@ export function startScheduler({ root, sessions }) {
     try {
       paused = await controls()
       freed = tidy()
+      if (!paused) reopenForAnswers()
     } finally {
       busy = false
     }
